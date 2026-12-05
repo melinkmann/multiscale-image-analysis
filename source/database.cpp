@@ -9,17 +9,22 @@
 
 Database::Database( QSharedPointer<Dataset> dataset, QSharedPointer<Segmentation> segmentation ) : _dataset { dataset }, _segmentation { segmentation }
 {
+    // A shared segmentation keeps the segments it has; only a new one gets the default segments.
+    // (Previously every dataset added five more segments to the shared segmentation.)
     if( !_segmentation )
     {
         _segmentation = QSharedPointer<Segmentation>::create( _dataset->element_count() );
+    }
+    if( _segmentation->segment_count() <= 1 )
+    {
+        for( int i = 0; i < 5; ++i )
+            _segmentation->append_segment();
     }
 
     _features = QSharedPointer<Storage<Feature>>::create();
     _colormaps = QSharedPointer<Storage<Colormap>>::create();
     _colormap_embedding = QSharedPointer<ColormapEmbedding>::create( _dataset->element_count() );
 
-    for( int i = 0; i < 5; ++i )
-        _segmentation->append_segment();
     _active_segment = _segmentation->segment( 1 );
 
     QObject::connect( this, &Database::embedding_changed, _colormap_embedding.get(), &ColormapEmbedding::update_embedding );
@@ -105,6 +110,19 @@ void Database::update_highlighted_channel_index( std::optional<uint32_t> index )
     if( _highlighted_channel_index != index )
     {
         emit highlighted_channel_index_changed( _highlighted_channel_index = index );
+    }
+}
+
+QSharedPointer<SampleLayout> Database::sample_layout() const noexcept
+{
+    return _sample_layout;
+}
+void Database::update_sample_layout( QSharedPointer<SampleLayout> sample_layout )
+{
+    if( _sample_layout != sample_layout )
+    {
+        _sample_layout = sample_layout;
+        emit sample_layout_changed( _sample_layout );
     }
 }
 

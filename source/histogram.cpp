@@ -109,7 +109,11 @@ Array<uint32_t> Histogram::compute_counts() const
 
         for( const auto value : values )
         {
-            ++counts[std::clamp( static_cast<uint32_t>( ( value - minimum ) / binsize ), 0u, _bincount - 1 )];
+            if( std::isnan( value ) )
+            {
+                continue;
+            }
+            ++counts[std::clamp( static_cast<uint32_t>( std::max( 0.0, ( value - minimum ) / binsize ) ), 0u, _bincount - 1 )];
         }
     }
 
@@ -252,7 +256,11 @@ Array<Array<uint32_t>> StackedHistogram::compute_counts() const
             {
                 const auto segment_number = segmentation->segment_number( element_index );
                 const auto value = values[element_index];
-                ++counts[segment_number][std::clamp( static_cast<uint32_t>( ( value - minimum ) / binsize ), 0u, _bincount - 1 )];
+                if( std::isnan( value ) )
+                {
+                    continue;
+                }
+                ++counts[segment_number][std::clamp( static_cast<uint32_t>( std::max( 0.0, ( value - minimum ) / binsize ) ), 0u, _bincount - 1 )];
             }
         }
     }

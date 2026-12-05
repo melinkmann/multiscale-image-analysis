@@ -95,6 +95,11 @@ public:
 
     Editor editor();
 
+    // Takes over the segments (names, colours) of `other` together with new segment numbers,
+    // for example after the samples of a project were re-arranged on a larger canvas.
+    // `segment_numbers` must have this segmentation's element count.
+    void assign( const Segmentation& other, Array<uint32_t> segment_numbers );
+
 signals:
     void segment_numbers_changed() const;
     void element_colors_changed() const;

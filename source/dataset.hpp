@@ -154,6 +154,12 @@ public:
     {
         return _intensities;
     }
+    // For writing values in place, for example a sample added to a project. Emit
+    // intensities_changed() afterwards.
+    Matrix<value_type>& mutable_intensities() noexcept
+    {
+        return _intensities;
+    }
     const Array<double>& channel_positions() const noexcept
     {
         return _channel_positions;
@@ -297,7 +303,7 @@ public:
     {
         utility::iterate_parallel( this->element_count(), [this] ( uint32_t element_index )
         {
-            auto* element_intensities = _intensities.data() + element_index * this->channel_count();
+            auto* element_intensities = _intensities.data() + static_cast<size_t>( element_index ) * this->channel_count();
             const auto minimum = *std::min_element( element_intensities, element_intensities + this->channel_count() );
             for( uint32_t channel_index = 0; channel_index < this->channel_count(); ++channel_index )
             {
@@ -310,7 +316,7 @@ public:
     {
         utility::iterate_parallel( this->element_count(), [this] ( uint32_t element_index )
         {
-            auto element_intensities = _intensities.data() + element_index * this->channel_count();
+            auto element_intensities = _intensities.data() + static_cast<size_t>( element_index ) * this->channel_count();
 
             const auto first_channel = _channel_positions[0];
             const auto first_intensity = element_intensities[0];
@@ -334,7 +340,7 @@ public:
             Console::info( "Computing derivative..." );
             utility::iterate_parallel( this->element_count(), [this] ( uint32_t element_index )
             {
-                auto element_intensities = _intensities.data() + element_index * this->channel_count();
+                auto element_intensities = _intensities.data() + static_cast<size_t>( element_index ) * this->channel_count();
 
                 auto previous_value = element_intensities[0];
                 const auto maximum_channel_index = this->channel_count() - 1;
@@ -364,92 +370,135 @@ public:
     }
 
 private:
+    // Missing values (NaN) are skipped: averages are over the values present, and a channel
+    // with no values at all has NaN as minimum, maximum and average.
     Statistics compute_statistics() const override
     {
         auto statistics = Statistics {};
 
-        statistics.channel_minimums = Array<double> { this->channel_count(), std::numeric_limits<double>::max() };
-        statistics.channel_maximums = Array<double> { this->channel_count(), std::numeric_limits<double>::lowest() };
-        statistics.channel_averages = Array<double> { this->channel_count(), 0.0 };
+        const auto channel_count = this->channel_count();
+        statistics.channel_minimums = Array<double> { channel_count, std::numeric_limits<double>::max() };
+        statistics.channel_maximums = Array<double> { channel_count, std::numeric_limits<double>::lowest() };
+        statistics.channel_averages = Array<double> { channel_count, 0.0 };
+        auto counts = std::vector<uint64_t>( channel_count, 0 );
 
         const auto* value_pointer = _intensities.data();
         for( uint32_t element_index = 0; element_index < this->element_count(); ++element_index )
         {
-            for( uint32_t channel_index = 0; channel_index < this->channel_count(); ++channel_index, ++value_pointer )
+            for( uint32_t channel_index = 0; channel_index < channel_count; ++channel_index, ++value_pointer )
             {
                 const auto value = static_cast<double>( *value_pointer );
+                if( std::isnan( value ) )
+                {
+                    continue;
+                }
                 statistics.channel_minimums[channel_index] = std::min( statistics.channel_minimums[channel_index], value );
                 statistics.channel_maximums[channel_index] = std::max( statistics.channel_maximums[channel_index], value );
                 statistics.channel_averages[channel_index] += value;
+                ++counts[channel_index];
             }
-        }
-        for( uint32_t channel_index = 0; channel_index < this->channel_count(); ++channel_index )
-        {
-            statistics.channel_averages[channel_index] /= this->element_count();
         }
 
         statistics.minimum = std::numeric_limits<double>::max();
         statistics.maximum = std::numeric_limits<double>::lowest();
         statistics.average = 0.0;
 
-        for( uint32_t channel_index = 0; channel_index < this->channel_count(); ++channel_index )
+        auto present_channels = uint32_t { 0 };
+        for( uint32_t channel_index = 0; channel_index < channel_count; ++channel_index )
         {
+            if( counts[channel_index] == 0 )
+            {
+                statistics.channel_minimums[channel_index] = std::numeric_limits<double>::quiet_NaN();
+                statistics.channel_maximums[channel_index] = std::numeric_limits<double>::quiet_NaN();
+                statistics.channel_averages[channel_index] = std::numeric_limits<double>::quiet_NaN();
+                continue;
+            }
+            statistics.channel_averages[channel_index] /= static_cast<double>( counts[channel_index] );
+
             statistics.minimum = std::min( statistics.minimum, statistics.channel_minimums[channel_index] );
             statistics.maximum = std::max( statistics.maximum, statistics.channel_maximums[channel_index] );
             statistics.average += statistics.channel_averages[channel_index];
+            ++present_channels;
         }
-        statistics.average /= this->channel_count();
+
+        if( present_channels > 0 )
+        {
+            statistics.average /= present_channels;
+        }
+        else
+        {
+            statistics.minimum = 0.0;
+            statistics.maximum = 0.0;
+        }
 
         return statistics;
     }
+    // Per segment, skipping missing values as above. A segment (or channel) without values keeps
+    // the previous behaviour for empty segments: average NaN, extremes at the type limits.
     Array<Statistics> compute_segmentation_statistics( QSharedPointer<const Segmentation> segmentation ) const override
     {
-        auto segmentation_statistics = Array<Statistics> { segmentation->segment_count(), Statistics {} };
+        const auto channel_count = this->channel_count();
+        const auto segment_count = segmentation->segment_count();
+
+        auto segmentation_statistics = Array<Statistics> { segment_count, Statistics {} };
         for( auto& statistics : segmentation_statistics )
         {
-            statistics.channel_minimums = Array<double> { this->channel_count(), std::numeric_limits<double>::max() };
-            statistics.channel_maximums = Array<double> { this->channel_count(), std::numeric_limits<double>::lowest() };
-            statistics.channel_averages = Array<double> { this->channel_count(), 0.0 };
+            statistics.channel_minimums = Array<double> { channel_count, std::numeric_limits<double>::max() };
+            statistics.channel_maximums = Array<double> { channel_count, std::numeric_limits<double>::lowest() };
+            statistics.channel_averages = Array<double> { channel_count, 0.0 };
         }
+        auto counts = std::vector<uint64_t>( static_cast<size_t>( segment_count ) * channel_count, 0 );
 
         const auto* value_pointer = _intensities.data();
         for( uint32_t element_index = 0; element_index < this->element_count(); ++element_index )
         {
-            for( uint32_t channel_index = 0; channel_index < this->channel_count(); ++channel_index, ++value_pointer )
+            const auto segment_number = segmentation->segment_number( element_index );
+            auto& statistics = segmentation_statistics[segment_number];
+            auto* segment_counts = counts.data() + static_cast<size_t>( segment_number ) * channel_count;
+
+            for( uint32_t channel_index = 0; channel_index < channel_count; ++channel_index, ++value_pointer )
             {
                 const auto value = static_cast<double>( *value_pointer );
-                auto& statistics = segmentation_statistics[segmentation->segment_number( element_index )];
+                if( std::isnan( value ) )
+                {
+                    continue;
+                }
                 statistics.channel_minimums[channel_index] = std::min( statistics.channel_minimums[channel_index], value );
                 statistics.channel_maximums[channel_index] = std::max( statistics.channel_maximums[channel_index], value );
                 statistics.channel_averages[channel_index] += value;
+                ++segment_counts[channel_index];
             }
         }
 
-        for( uint32_t segment_index = 0; segment_index < segmentation->segment_count(); ++segment_index )
+        for( uint32_t segment_index = 0; segment_index < segment_count; ++segment_index )
         {
-            const auto segment = segmentation->segment( segment_index );
             auto& statistics = segmentation_statistics[segment_index];
+            const auto* segment_counts = counts.data() + static_cast<size_t>( segment_index ) * channel_count;
 
-            for( uint32_t channel_index = 0; channel_index < this->channel_count(); ++channel_index )
+            for( uint32_t channel_index = 0; channel_index < channel_count; ++channel_index )
             {
-                statistics.channel_averages[channel_index] /= segment->element_count();
+                statistics.channel_averages[channel_index] = segment_counts[channel_index] > 0
+                    ? statistics.channel_averages[channel_index] / static_cast<double>( segment_counts[channel_index] )
+                    : std::numeric_limits<double>::quiet_NaN();
             }
-        }
 
-        for( auto& statistics : segmentation_statistics )
-        {
             statistics.minimum = std::numeric_limits<double>::max();
             statistics.maximum = std::numeric_limits<double>::lowest();
             statistics.average = 0.0;
 
-            for( uint32_t channel_index = 0; channel_index < this->channel_count(); ++channel_index )
+            auto present_channels = uint32_t { 0 };
+            for( uint32_t channel_index = 0; channel_index < channel_count; ++channel_index )
             {
+                if( segment_counts[channel_index] == 0 )
+                {
+                    continue;
+                }
                 statistics.minimum = std::min( statistics.minimum, statistics.channel_minimums[channel_index] );
                 statistics.maximum = std::max( statistics.maximum, statistics.channel_maximums[channel_index] );
                 statistics.average += statistics.channel_averages[channel_index];
+                ++present_channels;
             }
-
-            statistics.average /= this->channel_count();
+            statistics.average = present_channels > 0 ? statistics.average / present_channels : std::numeric_limits<double>::quiet_NaN();
         }
 
         return segmentation_statistics;

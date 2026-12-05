@@ -322,6 +322,49 @@ Segmentation::Editor Segmentation::editor()
     return Editor { *this };
 }
 
+void Segmentation::assign( const Segmentation& other, Array<uint32_t> segment_numbers )
+{
+    if( segment_numbers.size() != this->element_count() )
+    {
+        Console::error( std::format( "Segmentation::assign: {} segment numbers for {} elements", segment_numbers.size(), this->element_count() ) );
+        return;
+    }
+
+    while( this->segment_count() < other.segment_count() )
+    {
+        this->append_segment();
+    }
+    while( this->segment_count() > other.segment_count() && this->segment_count() > 1 )
+    {
+        this->remove_segment( _segments.back() );
+    }
+
+    for( uint32_t segment_number = 0; segment_number < other.segment_count(); ++segment_number )
+    {
+        const auto& source = other._segments[segment_number];
+        _segments[segment_number]->update_identifier( source->_identifier.override_value() );
+        _segments[segment_number]->update_color( source->color() );
+    }
+    _current_preset_color_index = other._current_preset_color_index;
+
+    auto element_counts = std::vector<uint32_t>( this->segment_count(), 0 );
+    for( auto& segment_number : segment_numbers )
+    {
+        if( segment_number >= element_counts.size() )
+        {
+            segment_number = 0;
+        }
+        ++element_counts[segment_number];
+    }
+    _segment_numbers = std::move( segment_numbers );
+
+    for( uint32_t segment_number = 0; segment_number < this->segment_count(); ++segment_number )
+    {
+        _segments[segment_number]->update_element_count( element_counts[segment_number] );
+    }
+    emit segment_numbers_changed();
+}
+
 Array<vec4<float>> Segmentation::compute_element_colors() const
 {
     auto element_colors = Array<vec4<float>>::allocate( this->element_count() );

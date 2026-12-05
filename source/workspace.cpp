@@ -148,7 +148,18 @@ Workspace::Workspace( Database& database ) : _database { database }
 
     // Create default feature
     const auto& statistics = dataset->statistics();
-    const auto channel_index = static_cast<uint32_t>( std::max_element( statistics.channel_averages.begin(), statistics.channel_averages.end() ) - statistics.channel_averages.begin() );
+    // Channel with the highest average; channels without values (NaN) are skipped
+    auto channel_index = uint32_t { 0 };
+    auto highest_average = std::numeric_limits<double>::lowest();
+    for( uint32_t index = 0; index < statistics.channel_averages.size(); ++index )
+    {
+        const auto average = statistics.channel_averages[index];
+        if( !std::isnan( average ) && average > highest_average )
+        {
+            highest_average = average;
+            channel_index = index;
+        }
+    }
 
     Console::info( std::format( "Dataset has {} channels, using channel index {} for default feature.", dataset->channel_count(), channel_index ) );
     const auto feature = QSharedPointer<DatasetChannelsFeature> { new DatasetChannelsFeature {

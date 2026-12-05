@@ -612,11 +612,12 @@ Array<vec4<float>> Colormap1D::compute_colors() const
         const auto lower = _lower.value();
         const auto upper = _upper.value();
 
+        // Missing values (NaN) are transparent
         if( lower == upper )
         {
-            utility::iterate_parallel( this->element_count(), [this, &colors] ( uint32_t element_index )
+            utility::iterate_parallel( this->element_count(), [this, &colors, &feature_values] ( uint32_t element_index )
             {
-                colors[element_index] = _colormap_template->color( 0.5 );
+                colors[element_index] = std::isnan( feature_values[element_index] ) ? vec4<float> { 0.0f, 0.0f, 0.0f, 0.0f } : _colormap_template->color( 0.5 );
             } );
         }
         else
@@ -625,6 +626,11 @@ Array<vec4<float>> Colormap1D::compute_colors() const
             utility::iterate_parallel( this->element_count(), [this, &colors, &feature_values, lower, range] ( uint32_t element_index )
             {
                 const auto value = feature_values[element_index];
+                if( std::isnan( value ) )
+                {
+                    colors[element_index] = vec4<float> { 0.0f, 0.0f, 0.0f, 0.0f };
+                    return;
+                }
                 const auto normalized = ( value - lower ) / range;
                 colors[element_index] = _colormap_template->color( normalized );
             } );
@@ -677,7 +683,9 @@ Array<vec4<float>> ColormapRGB::compute_colors() const
         const auto r = colors_r.value( element_index ).r;
         const auto g = colors_g.value( element_index ).g;
         const auto b = colors_b.value( element_index ).b;
-        colors[element_index] = vec4<float> { r, g, b, 1.0f };
+        // Transparent where any of the three features is missing
+        const auto a = std::min( { colors_r.value( element_index ).a, colors_g.value( element_index ).a, colors_b.value( element_index ).a } );
+        colors[element_index] = vec4<float> { r, g, b, a };
     } );
     return colors;
 }

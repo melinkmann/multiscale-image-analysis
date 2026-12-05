@@ -22,7 +22,11 @@ public:
     static QSharedPointer<Dataset> from_xyz( const std::filesystem::path& filepath );
     static QSharedPointer<Dataset> from_zarr( const std::filesystem::path& filepath );
 
-    static QSharedPointer<Dataset> execute_dialog();
+    // Imports a file, choosing the importer by file name and extension.
+    static QSharedPointer<Dataset> from_file( const std::filesystem::path& filepath );
+
+    // Asks for a file and imports it. `selected_filepath` receives the chosen path.
+    static QSharedPointer<Dataset> execute_dialog( std::filesystem::path* selected_filepath = nullptr );
 
 private:
     DatasetImporter() = delete;

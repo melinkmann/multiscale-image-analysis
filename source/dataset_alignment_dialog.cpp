@@ -96,6 +96,49 @@ QSharedPointer<Dataset> DatasetAlignmentDialog::aligned() const noexcept
     return _aligned;
 }
 
+QTransform DatasetAlignmentDialog::pixel_transform() const
+{
+    const auto source_dimensions = _source->spatial_metadata()->dimensions;
+    const auto target_dimensions = _target->spatial_metadata()->dimensions;
+
+    auto source = std::array<QPointF, 3> {};
+    auto target = std::array<QPointF, 3> {};
+    for( size_t i = 0; i < 3; ++i )
+    {
+        source[i] = QPointF { _source_points[i].x() * source_dimensions.x, _source_points[i].y() * source_dimensions.y };
+        target[i] = QPointF { _target_points[i].x() * target_dimensions.x, _target_points[i].y() * target_dimensions.y };
+    }
+    return createAffineTransform( source, target ).value_or( QTransform {} );
+}
+void DatasetAlignmentDialog::update_pixel_transform( const QTransform& transform )
+{
+    const auto source_dimensions = _source->spatial_metadata()->dimensions;
+    const auto target_dimensions = _target->spatial_metadata()->dimensions;
+
+    _source_points = { QPointF { 0.0, 0.0 }, QPointF { 1.0, 0.0 }, QPointF { 0.0, 1.0 } };
+    for( size_t i = 0; i < 3; ++i )
+    {
+        const auto source = QPointF { _source_points[i].x() * source_dimensions.x, _source_points[i].y() * source_dimensions.y };
+        const auto target = transform.map( source );
+        _target_points[i] = QPointF { target.x() / target_dimensions.x, target.y() / target_dimensions.y };
+    }
+    this->update();
+}
+
+DatasetAlignmentDialog::InterpolationMode DatasetAlignmentDialog::interpolation_mode() const noexcept
+{
+    return _interpolation_mode;
+}
+void DatasetAlignmentDialog::update_interpolation_mode( InterpolationMode interpolation_mode )
+{
+    _interpolation_mode = interpolation_mode;
+}
+
+void DatasetAlignmentDialog::update_compute_aligned( bool compute_aligned )
+{
+    _compute_aligned = compute_aligned;
+}
+
 void DatasetAlignmentDialog::paintEvent( QPaintEvent* event )
 {
     const auto source_dimensions = _source->spatial_metadata()->dimensions;
@@ -352,6 +395,8 @@ void DatasetAlignmentDialog::mouseReleaseEvent( QMouseEvent* event )
         interpolation_action_group->addAction( action_bilinear );
 
         auto edge_menu = context_menu.addMenu( "Edge Mode" );
+        // Projects mark pixels outside the aligned image as missing instead
+        edge_menu->menuAction()->setVisible( _compute_aligned );
         auto action_zero = edge_menu->addAction( "Zero", [this]
         {
             _edge_mode = EdgeMode::eZero;
@@ -379,6 +424,12 @@ void DatasetAlignmentDialog::mouseReleaseEvent( QMouseEvent* event )
         } );
         context_menu.addAction( "Confirm Alignment", [this]
         {
+            if( !_compute_aligned )
+            {
+                this->accept();
+                return;
+            }
+
             Console::info( "Computing aligned dataset..." );
 
             _source->visit( [this] ( const auto& source_typed )

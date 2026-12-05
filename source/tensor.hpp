@@ -1,6 +1,8 @@
 #pragma once
 #include <array>
+#include <cstdlib>
 #include <memory>
+#include <type_traits>
 
 class Tensor
 {
@@ -36,6 +38,20 @@ public:
     {
         return from_pointer( dimensions, static_cast<value_type*>( std::malloc( compute_size( dimensions ) * sizeof( value_type ) ) ) );
     }
+    // Wraps memory owned by someone else, for example a memory-mapped file. The tensor neither
+    // destroys nor frees the values; it keeps `owner` alive for as long as it refers to them.
+    // Only for trivially destructible types.
+    static with_type from_external( const std::array<size_t, Rank>& dimensions, value_type* pointer, std::shared_ptr<void> owner )
+    {
+        static_assert( std::is_trivially_destructible_v<value_type> );
+        auto result = from_pointer( dimensions, pointer );
+        result._owner = std::move( owner );
+        return result;
+    }
+    bool is_external() const noexcept
+    {
+        return static_cast<bool>( _owner );
+    }
 
     with_type() noexcept = default;
     with_type( const std::array<size_t, Rank>& dimensions, const value_type& value ) : _size { this->compute_size( dimensions ) }, _dimensions { dimensions }, _values { static_cast<value_type*>( std::malloc( _size * sizeof( value_type ) ) ) }
@@ -49,7 +65,7 @@ public:
         for( size_t i = 0; i < _size; ++i )
             new ( _values + i ) value_type { other._values[i] };
     }
-    with_type( with_type&& other ) noexcept : _size { other._size }, _dimensions { other._dimensions }, _values { other._values }
+    with_type( with_type&& other ) noexcept : _size { other._size }, _dimensions { other._dimensions }, _values { other._values }, _owner { std::move( other._owner ) }
     {
         other._size = 0;
         other._dimensions.fill( 0 );
@@ -75,6 +91,7 @@ public:
         _size = other._size;
         _dimensions = other._dimensions;
         _values = other._values;
+        _owner = std::move( other._owner );
 
         other._size = 0;
         other._dimensions.fill( 0 );
@@ -204,11 +221,18 @@ public:
 
     void clear()
     {
-        for( size_t i = 0; i < _size; ++i )
+        if( _owner )
         {
-            _values[i].~value_type();
+            _owner.reset();
         }
-        std::free( _values );
+        else
+        {
+            for( size_t i = 0; i < _size; ++i )
+            {
+                _values[i].~value_type();
+            }
+            std::free( _values );
+        }
 
         _size = 0;
         _dimensions.fill( 0 );
@@ -219,6 +243,7 @@ private:
     size_t _size = 0;
     std::array<size_t, Rank> _dimensions {};
     value_type* _values = nullptr;
+    std::shared_ptr<void> _owner;
 };
 
 template<> template<class Type> class Tensor::with_rank<1>::with_type
@@ -237,6 +262,18 @@ public:
     {
         return from_pointer( size, static_cast<value_type*>( std::malloc( size * sizeof( value_type ) ) ) );
     }
+    // See the general case: wraps memory owned by `owner`, which is kept alive.
+    static with_type from_external( size_t size, value_type* pointer, std::shared_ptr<void> owner )
+    {
+        static_assert( std::is_trivially_destructible_v<value_type> );
+        auto result = from_pointer( size, pointer );
+        result._owner = std::move( owner );
+        return result;
+    }
+    bool is_external() const noexcept
+    {
+        return static_cast<bool>( _owner );
+    }
 
     with_type() noexcept = default;
     with_type( size_t size, const value_type& value ) : _size { size }, _values { static_cast<value_type*>( std::malloc( _size * sizeof( value_type ) ) ) }
@@ -250,7 +287,7 @@ public:
         for( size_t i = 0; i < _size; ++i )
             new ( _values + i ) value_type { other._values[i] };
     }
-    with_type( with_type&& other ) noexcept : _size { other._size }, _values { other._values }
+    with_type( with_type&& other ) noexcept : _size { other._size }, _values { other._values }, _owner { std::move( other._owner ) }
     {
         other._size = 0;
         other._values = nullptr;
@@ -273,6 +310,7 @@ public:
 
         _size = other._size;
         _values = other._values;
+        _owner = std::move( other._owner );
 
         other._size = 0;
         other._values = nullptr;
@@ -372,11 +410,18 @@ public:
 
     void clear()
     {
-        for( size_t i = 0; i < _size; ++i )
+        if( _owner )
         {
-            _values[i].~value_type();
+            _owner.reset();
         }
-        std::free( _values );
+        else
+        {
+            for( size_t i = 0; i < _size; ++i )
+            {
+                _values[i].~value_type();
+            }
+            std::free( _values );
+        }
 
         _size = 0;
         _values = nullptr;
@@ -385,6 +430,7 @@ public:
 private:
     size_t _size = 0;
     value_type* _values = nullptr;
+    std::shared_ptr<void> _owner;
 };
 
 

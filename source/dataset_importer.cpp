@@ -1,4 +1,5 @@
 #include "dataset_importer.hpp"
+#include "settings.hpp"
 
 #include "dataset.hpp"
 #include "number_input.hpp"
@@ -2530,14 +2531,25 @@ QSharedPointer<Dataset> DatasetImporter::from_zarr( const std::filesystem::path&
     return nullptr;
 }
 
-QSharedPointer<Dataset> DatasetImporter::execute_dialog()
+QSharedPointer<Dataset> DatasetImporter::execute_dialog( std::filesystem::path* selected_filepath )
 {
-    const auto filepath = std::filesystem::path { QFileDialog::getOpenFileName( nullptr, "Import Dataset...", "", "", nullptr ).toStdWString() };
+    const auto directory = QString::fromStdString( Settings::value( "import_directory", "" ).get<std::string>() );
+    const auto filepath = std::filesystem::path { QFileDialog::getOpenFileName( nullptr, "Import Dataset...", directory, "", nullptr ).toStdWString() };
     if( filepath.empty() )
     {
         return nullptr;
     }
+    Settings::update_value( "import_directory", QString::fromStdWString( filepath.parent_path().wstring() ).toStdString() );
 
+    if( selected_filepath )
+    {
+        *selected_filepath = filepath;
+    }
+    return DatasetImporter::from_file( filepath );
+}
+
+QSharedPointer<Dataset> DatasetImporter::from_file( const std::filesystem::path& filepath )
+{
     Console::info( "Importing dataset: " + filepath.string() );
     const auto filename = filepath.filename();
     const auto extension = filepath.extension();

@@ -147,6 +147,27 @@
     <ClCompile Include="source\missing_values_dialog.cpp">
       <Filter>Source Files\application\widgets</Filter>
     </ClCompile>
+    <ClCompile Include="source\channel_alignment.cpp">
+      <Filter>Source Files\database</Filter>
+    </ClCompile>
+    <ClCompile Include="source\channel_alignment_dialog.cpp">
+      <Filter>Source Files\application\widgets</Filter>
+    </ClCompile>
+    <ClCompile Include="source\data_store.cpp">
+      <Filter>Source Files\utility</Filter>
+    </ClCompile>
+    <ClCompile Include="source\project.cpp">
+      <Filter>Source Files\database</Filter>
+    </ClCompile>
+    <ClCompile Include="source\project_window.cpp">
+      <Filter>Source Files\application</Filter>
+    </ClCompile>
+    <ClCompile Include="source\sample_layout.cpp">
+      <Filter>Source Files\database</Filter>
+    </ClCompile>
+    <ClCompile Include="source\settings.cpp">
+      <Filter>Source Files\utility</Filter>
+    </ClCompile>
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="source\configuration.hpp">
@@ -165,6 +186,15 @@
       <Filter>Header Files\utility</Filter>
     </ClInclude>
     <ClInclude Include="source\filestream.hpp">
+      <Filter>Header Files\utility</Filter>
+    </ClInclude>
+    <ClInclude Include="source\channel_alignment.hpp">
+      <Filter>Header Files\database</Filter>
+    </ClInclude>
+    <ClInclude Include="source\data_store.hpp">
+      <Filter>Header Files\utility</Filter>
+    </ClInclude>
+    <ClInclude Include="source\settings.hpp">
       <Filter>Header Files\utility</Filter>
     </ClInclude>
   </ItemGroup>
@@ -258,6 +288,18 @@
     </QtMoc>
     <QtMoc Include="source\missing_values_dialog.hpp">
       <Filter>Header Files\application\widgets</Filter>
+    </QtMoc>
+    <QtMoc Include="source\channel_alignment_dialog.hpp">
+      <Filter>Header Files\application\widgets</Filter>
+    </QtMoc>
+    <QtMoc Include="source\project.hpp">
+      <Filter>Header Files\database</Filter>
+    </QtMoc>
+    <QtMoc Include="source\project_window.hpp">
+      <Filter>Header Files\application</Filter>
+    </QtMoc>
+    <QtMoc Include="source\sample_layout.hpp">
+      <Filter>Header Files\database</Filter>
     </QtMoc>
   </ItemGroup>
   <ItemGroup>

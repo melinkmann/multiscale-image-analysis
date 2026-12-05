@@ -68,16 +68,24 @@ Feature::Extremes Feature::compute_extremes() const
         .maximum = 0.0
     };
 
-    if( this->element_count() > 0 )
+    // Missing values (NaN, for example pixels between the samples of a project) are skipped
+    auto minimum = std::numeric_limits<double>::max();
+    auto maximum = std::numeric_limits<double>::lowest();
+    auto present = false;
+    for( const auto value : this->values() )
     {
-        extremes.minimum = std::numeric_limits<double>::max();
-        extremes.maximum = std::numeric_limits<double>::lowest();
-
-        for( const auto value : this->values() )
+        if( std::isnan( value ) )
         {
-            extremes.minimum = std::min( extremes.minimum, static_cast<double>( value ) );
-            extremes.maximum = std::max( extremes.maximum, static_cast<double>( value ) );
+            continue;
         }
+        minimum = std::min( minimum, static_cast<double>( value ) );
+        maximum = std::max( maximum, static_cast<double>( value ) );
+        present = true;
+    }
+    if( present )
+    {
+        extremes.minimum = minimum;
+        extremes.maximum = maximum;
     }
 
     return extremes;
@@ -92,9 +100,13 @@ Feature::Moments Feature::compute_moments() const
 
     if( this->element_count() > 0 )
     {
-        auto counter = uint32_t { 0 };
+        auto counter = uint64_t { 0 };
         for( const auto value : this->values() )
         {
+            if( std::isnan( value ) )
+            {
+                continue;
+            }
             ++counter;
             const auto delta = value - moments.average;
             moments.average += delta / counter;
@@ -102,7 +114,7 @@ Feature::Moments Feature::compute_moments() const
             const auto delta2 = value - moments.average;
             moments.standard_deviation += delta * delta2;
         }
-        moments.standard_deviation = std::sqrt( moments.standard_deviation / counter );
+        moments.standard_deviation = counter > 0 ? std::sqrt( moments.standard_deviation / counter ) : 0.0;
     }
 
     return moments;
@@ -121,9 +133,16 @@ Feature::Quantiles Feature::compute_quantiles() const
         const auto& values = this->values();
         const auto& sorted_indices = this->sorted_indices();
 
-        const auto compute_quantile = [&values, &sorted_indices] ( double quantile ) -> double
+        // Missing values are sorted to the end and left out
+        const auto present_count = static_cast<size_t>( std::count_if( values.begin(), values.end(), [] ( double value ) { return !std::isnan( value ); } ) );
+        if( present_count == 0 )
         {
-            const auto position = ( values.size() - 1 ) * quantile;
+            return quantiles;
+        }
+
+        const auto compute_quantile = [&values, &sorted_indices, present_count] ( double quantile ) -> double
+        {
+            const auto position = ( present_count - 1 ) * quantile;
             const auto lower_index = static_cast<uint32_t>( std::floor( position ) );
             const auto upper_index = static_cast<uint32_t>( std::ceil( position ) );
             const auto fraction = position - lower_index;
@@ -154,8 +173,15 @@ Array<uint32_t> Feature::compute_sorted_indices() const
     std::iota( sorted_indices.begin(), sorted_indices.end(), 0 );
 
     const auto& values = this->values();
+    // Missing values (NaN) go last; comparing NaN directly would break the sort
     std::sort( std::execution::par, sorted_indices.begin(), sorted_indices.end(), [&] ( uint32_t a, uint32_t b )
     {
+        const auto a_missing = std::isnan( values[a] );
+        const auto b_missing = std::isnan( values[b] );
+        if( a_missing || b_missing )
+        {
+            return !a_missing && b_missing;
+        }
         return values[a] < values[b];
     } );
 
@@ -297,13 +323,21 @@ Array<double> DatasetChannelsFeature::compute_values() const
             {
                 if( _baseline_correction == BaselineCorrection::eNone )
                 {
+                    // Missing values are skipped; a pixel with none of the channels is missing
                     utility::iterate_parallel<uint32_t>( 0, dataset.element_count(), [&] ( uint32_t element_index )
                     {
-                        auto& value = values[element_index] = 0.0;
+                        auto value = 0.0;
+                        auto present = false;
                         for( uint32_t channel_index = _channel_range.lower; channel_index <= _channel_range.upper; ++channel_index )
                         {
-                            value += gather_value( element_index, channel_index );
+                            const auto intensity = gather_value( element_index, channel_index );
+                            if( !std::isnan( intensity ) )
+                            {
+                                value += intensity;
+                                present = true;
+                            }
                         }
+                        values[element_index] = present ? value : std::numeric_limits<double>::quiet_NaN();
                     } );
                 }
                 else if( _baseline_correction == BaselineCorrection::eMinimum )

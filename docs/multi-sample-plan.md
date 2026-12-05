@@ -1,6 +1,6 @@
 # Multi-sample support for MIA: implementation plan
 
-Status: draft 4. Phase 0 done (branch `multisample/phase0`, see [`prototypes/`](../prototypes/README.md) and section 5). Written against upstream commit `bd84814`.
+Status: draft 5. Phase 0 done (branch `multisample/phase0`, see [`prototypes/`](../prototypes/README.md) and section 5). Phase 1 written, not yet compiled (branch `multisample/phase1`, see section 5 and [`multi-sample-checklist.md`](multi-sample-checklist.md)). Written against upstream commit `bd84814`.
 
 ## 1. Goals
 
@@ -47,16 +47,20 @@ Expected size: up to about 3 samples, each up to 2 million pixels and 200–500 
 
 The key idea is to present **all loaded samples to the existing views as one combined dataset**, instead of teaching every view to handle a list of datasets.
 
-- **Combined data, one table per technique.** For each technique, all samples are stacked into one table: sample 1's pixels, then sample 2's, then sample 3's. Every technique's table has the same rows, because each technique is aligned onto its sample's pixel grid. Columns are that technique's *project channels* from the channel alignment.
+- **Combined data on one canvas, one table per technique.** All samples are placed side by side on one image, the *canvas*: an automatic grid (√n samples per row, adjustable), with a small gap between samples. Each technique stores data for every canvas pixel, so to MIA's viewers a technique looks like one large image. Every technique's table has the same rows (canvas pixels), because each technique is aligned onto its sample's pixel grid. Columns are that technique's *project channels* from the channel alignment.
 
   ```text
-                    LA-ICP-MS table        XRF table
-                    (LA channels)          (XRF channels)
-  sample 1 pixels   ███████████████        ██████
-  sample 2 pixels   ███████████████        ██████
-  sample 3 pixels   ███████████████        ░░░░░░  <- not measured: missing
-                    └── same rows, one shared segmentation ──┘
+  canvas (LA-ICP-MS)                 canvas (XRF)
+  ┌─────────┐ ┌───────────┐          ┌─────────┐ ┌───────────┐
+  │ sample 1│ │ sample 2  │          │ sample 1│ │ sample 2  │
+  └─────────┘ └───────────┘          └─────────┘ └───────────┘
+  ┌───────┐                          ┌───────┐
+  │sample3│   gaps: missing          │░░░░░░░│ <- not measured: missing
+  └───────┘                          └───────┘
+           └── same pixels, one shared segmentation ──┘
   ```
+
+  (Changed in Phase 1 from stacking the samples' pixels one after the other. On a canvas the image viewer, lasso, features and colour maps work unchanged, because they all assume one image. The cost is the gap pixels, which hold NaN and are skipped; with the automatic grid they are typically 10–30 % of the canvas.)
 - **Missing values.** A channel a sample lacks, or a technique not measured for a sample, is stored as "missing" (NaN). Pixels that fall outside a technique's measured area after alignment are missing too. MIA already uses NaN for missing values at import, but statistics and plots will need to skip it rather than fill it in.
 - **Samples are pixel ranges.** Each sample knows where its pixels start and end in the tables, plus its own width, height, name and colour. For each technique it also stores the source file, the spatial alignment (affine transform and resampling method) and the channel matching.
 - **Reference grid per sample.** One technique defines each sample's pixel grid, usually the one with the finest resolution; the others are resampled onto it. The choice can differ per sample.
@@ -66,7 +70,8 @@ The key idea is to present **all loaded samples to the existing views as one com
 
 ### 4.1 Data on disk
 
-- On import, each sample's measurement is aligned, resampled and converted once into the project's **data store**: one float32 `.npy` file per sample and technique in the project folder, in project channel order, with NaN for missing channels and unmeasured pixels. The combined table of a technique is these files read one after the other. Adding or removing a sample never rewrites the other samples' files, in either layout. (Changed in Phase 0 from one file per technique, which only allows appending in the pixel layout.)
+- On import, each sample's measurement is aligned, resampled and converted once into the project's **data store**: one float32 `.npy` file per technique in the project folder, covering the whole canvas, in project channel order, with NaN for missing channels, unmeasured pixels and the gaps between samples. (Phase 0 chose one file per sample and technique so that adding a sample never rewrites the others. With the canvas of Phase 1 that is no longer possible: a new sample changes the canvas size, so the technique files are rebuilt, copying the existing samples into their new places. This takes about as long as copying the data once, for example a minute for 12 GB on an SSD, and only happens when samples, techniques or channels are added or removed.)
+- A project that has not been saved keeps its data in memory, as MIA did before. Adding a second sample asks for a project folder first.
 - `.npy` is self-describing (shape, number type, layout flag), opens in Python with `numpy.load(path, mmap_mode="r")`, and has a short text header that C++ can read and write without a library.
 - The file is **memory-mapped**: the operating system loads the parts in use into RAM and drops them when RAM is needed elsewhere. If everything fits in RAM it is as fast as today; if not, it slows down instead of crashing.
 - MIA's embedded Python opens the same file with `numpy.memmap`, so no copy is made when passing data to Python.
@@ -81,7 +86,7 @@ The key idea is to present **all loaded samples to the existing views as one com
   | 100,000 random pixels (UMAP subsample) | 6.2 s / 0.06 s | 17.3 s / 0.5 s |
 
   The channel layout is only better for channel images, and it is much worse for everything else when data is not in RAM. The pixel layout's one weak spot, a channel image from cold data (3.6 s), is softened by caching computed feature images (8 MB each at full size). No second copy is kept; this can be revisited if browsing channels turns out slow in practice.
-- Computed results (statistics, features, embeddings, segmentations) are cached in the project folder, so reopening a project is fast.
+- The segmentation is saved in the project folder (`segmentation.mia`). Caching other computed results (statistics, features, embeddings) there is left for later.
 - **Space:** about 4 GB per full-size sample and technique (2 M pixels × 500 channels). Three samples with two techniques of that size need about 24 GB, which is more than fits comfortably in this machine's 32 GB of RAM next to other programs, so the cold timings above are the realistic ones for whole-project passes. A technique with fewer channels needs proportionally less. Projects should live on a local SSD, not a network drive such as Y:, because memory-mapping over the network is slow.
 
 ### 4.2 Channel alignment
@@ -150,6 +155,19 @@ Done when: the tests pass, and the benchmark decides the layout.
 7. Project file (`.miaproj`): samples, techniques, names, colours, alignment transforms, channel matching, segmentation and cache locations.
 
 Done when: 3 test samples with two techniques each and differing channel names load into one project, are saved, and reopen with their alignments; a single-sample project behaves as before.
+
+**Result:** written, not yet compiled or run (Visual Studio and Qt were not installed yet). New files:
+
+- `project.hpp/.cpp`: samples, techniques, measurements, the canvas data stores, rebuilding them when samples, techniques or channels change, `.miaproj` save and open.
+- `project_window.hpp/.cpp`: main window with the sample list (visibility, rename, colour, remove) and one tab per technique; File and Samples menus. Replaces the `Project` class in `main.cpp`.
+- `sample_layout.hpp/.cpp`: where each sample sits on the canvas; per-pixel sample index.
+- `data_store.hpp/.cpp`: memory-mapped float32 `.npy` matrices (Win32 file mapping); `Matrix` gained a non-owning mode that keeps the mapping alive. The header format was checked byte for byte against NumPy.
+- `channel_alignment.hpp/.cpp`, `channel_alignment_dialog.hpp/.cpp`: C++ port of the Phase 0 channel matching, and the review dialog.
+- `settings.hpp/.cpp`: settings store (last values, presets, methods) and `DialogSettings`, which remembers any dialog's values through its form layouts.
+
+Changes to existing code: statistics, features, colour maps and histograms skip missing values (NaN), which also helps single datasets with missing values; 32-bit offset overflow fixed in baseline correction and derivative; `Segmentation::assign`; the alignment dialog reports its transform and can leave resampling to the caller; a shared segmentation no longer gains five extra segments for every dataset; the importer remembers its folder and reports the chosen file.
+
+Not done in Phase 1: re-aligning a measurement after import (the transform is saved, the dialog can show it, but there is no menu entry yet); keeping features, colour maps and embeddings when samples are added (views are reset after any change that rebuilds the stores).
 
 ### Phase 2: views with several samples
 

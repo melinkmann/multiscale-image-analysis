@@ -1,6 +1,7 @@
 #pragma once
 #include <qdialog.h>
 #include <qsharedpointer.h>
+#include <qtransform.h>
 
 class Colormap1D;
 class Dataset;
@@ -33,6 +34,18 @@ public:
     QSharedPointer<Dataset> source() const noexcept;
     QSharedPointer<Dataset> target() const noexcept;
     QSharedPointer<Dataset> aligned() const noexcept;
+
+    // The alignment as an affine map from source to target pixel coordinates, with pixel corners
+    // at whole numbers (pixel (i, j) covers [i, i + 1) x [j, j + 1)).
+    QTransform pixel_transform() const;
+    void update_pixel_transform( const QTransform& transform );
+
+    InterpolationMode interpolation_mode() const noexcept;
+    void update_interpolation_mode( InterpolationMode interpolation_mode );
+
+    // If false, "Confirm Alignment" only accepts the dialog and aligned() stays empty; the caller
+    // resamples using pixel_transform(). Default true.
+    void update_compute_aligned( bool compute_aligned );
 
     void paintEvent( QPaintEvent* event ) override;
 
@@ -72,4 +85,5 @@ private:
     };
 
     QTransform _transform;
+    bool _compute_aligned = true;
 };

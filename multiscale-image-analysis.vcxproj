@@ -137,6 +137,13 @@
     <ClCompile Include="source\string_input.cpp" />
     <ClCompile Include="source\utility.cpp" />
     <ClCompile Include="source\workspace.cpp" />
+    <ClCompile Include="source\channel_alignment.cpp" />
+    <ClCompile Include="source\channel_alignment_dialog.cpp" />
+    <ClCompile Include="source\data_store.cpp" />
+    <ClCompile Include="source\project.cpp" />
+    <ClCompile Include="source\project_window.cpp" />
+    <ClCompile Include="source\sample_layout.cpp" />
+    <ClCompile Include="source\settings.cpp" />
   </ItemGroup>
   <ItemGroup>
     <QtMoc Include="source\feature.hpp" />
@@ -176,7 +183,14 @@
     <QtMoc Include="source\string_input.hpp" />
     <QtMoc Include="source\segmentation_creator.hpp" />
     <ClInclude Include="source\tensor.hpp" />
+    <ClInclude Include="source\channel_alignment.hpp" />
+    <ClInclude Include="source\data_store.hpp" />
+    <ClInclude Include="source\settings.hpp" />
     <QtMoc Include="source\utility.hpp" />
+    <QtMoc Include="source\channel_alignment_dialog.hpp" />
+    <QtMoc Include="source\project.hpp" />
+    <QtMoc Include="source\project_window.hpp" />
+    <QtMoc Include="source\sample_layout.hpp" />
   </ItemGroup>
   <ItemGroup>
     <QtRcc Include="resources\resources.qrc" />

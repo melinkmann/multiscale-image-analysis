@@ -4,6 +4,7 @@
 #include "dataset.hpp"
 #include "embedding.hpp"
 #include "feature.hpp"
+#include "sample_layout.hpp"
 #include "segmentation.hpp"
 
 #include <qmenu.h>
@@ -37,12 +38,17 @@ public:
 
     void populate_segmentation_menu( QMenu& context_menu, bool enable_propogate = false );
 
+    // Samples on the canvas, if the dataset belongs to a multi-sample project; may be null.
+    QSharedPointer<SampleLayout> sample_layout() const noexcept;
+    void update_sample_layout( QSharedPointer<SampleLayout> sample_layout );
+
 signals:
     void request_additional_dataset_import() const;
     void embedding_changed( QSharedPointer<Embedding> embedding ) const;
     void active_segment_changed( QSharedPointer<Segment> segment ) const;
     void highlighted_element_index_changed( std::optional<uint32_t> index ) const;
     void highlighted_channel_index_changed( std::optional<uint32_t> index ) const;
+    void sample_layout_changed( QSharedPointer<SampleLayout> sample_layout ) const;
 
 private:
     QSharedPointer<Dataset> _dataset;
@@ -56,4 +62,6 @@ private:
 
     std::optional<uint32_t> _highlighted_element_index;
     std::optional<uint32_t> _highlighted_channel_index;
+
+    QSharedPointer<SampleLayout> _sample_layout;
 };
