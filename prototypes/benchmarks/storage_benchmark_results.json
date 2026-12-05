@@ -1,0 +1,91 @@
+{
+  "setup": {
+    "pixels": 2000000,
+    "channels": 500,
+    "file_gb": 4.0,
+    "python": "3.13.5",
+    "numpy": "2.5.3"
+  },
+  "generation_s": {
+    "write pixel layout": 27.07,
+    "convert to channel layout": 21.15
+  },
+  "timings_s": {
+    "channel image": {
+      "pixel": {
+        "cold": 3.573,
+        "warm": 0.0241,
+        "purged": true
+      },
+      "channel": {
+        "cold": 0.0197,
+        "warm": 0.0026,
+        "purged": true
+      }
+    },
+    "channel range (10)": {
+      "pixel": {
+        "cold": 2.9952,
+        "warm": 0.0887,
+        "purged": true
+      },
+      "channel": {
+        "cold": 0.1065,
+        "warm": 0.0109,
+        "purged": true
+      }
+    },
+    "1000 spectra": {
+      "pixel": {
+        "cold": 0.2838,
+        "warm": 0.0044,
+        "purged": true
+      },
+      "channel": {
+        "cold": 16.7588,
+        "warm": 0.0343,
+        "purged": true
+      }
+    },
+    "region mean (50k px)": {
+      "pixel": {
+        "cold": 0.3059,
+        "warm": 0.0358,
+        "purged": true
+      },
+      "channel": {
+        "cold": 3.1711,
+        "warm": 0.1155,
+        "purged": true
+      }
+    },
+    "full pass": {
+      "pixel": {
+        "cold": 3.8781,
+        "warm": 1.1925,
+        "purged": true
+      },
+      "channel": {
+        "cold": 14.2332,
+        "warm": 1.0482,
+        "purged": true
+      }
+    },
+    "100k random rows": {
+      "pixel": {
+        "cold": 6.2045,
+        "warm": 0.0644,
+        "purged": true
+      },
+      "channel": {
+        "cold": 17.3162,
+        "warm": 0.5426,
+        "purged": true
+      }
+    }
+  },
+  "sequential_read_gb_per_s": {
+    "cold": 0.24,
+    "warm": 2.89
+  }
+}

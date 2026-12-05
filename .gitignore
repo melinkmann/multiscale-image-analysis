@@ -10,3 +10,4 @@ intermediate
 !.gitkeep
 !build/python
 !build/python/requirements.txt
+__pycache__/
