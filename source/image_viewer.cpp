@@ -32,6 +32,46 @@ ImageViewer::ImageViewer( Database& database ) : QWidget {}, _database { databas
 
     const auto colormap_embedding = _database.colormap_embedding();
     QObject::connect( colormap_embedding.get(), &ColormapEmbedding::colors_changed, this, qOverload<>( &QWidget::update ) );
+
+    // Several samples: names, colours and visibility are drawn on the canvas
+    if( const auto sample_layout = _database.sample_layout() )
+    {
+        QObject::connect( sample_layout.get(), &SampleLayout::samples_changed, this, qOverload<>( &QWidget::update ) );
+        QObject::connect( sample_layout.get(), &SampleLayout::visibility_changed, this, [this]
+        {
+            if( const auto element_index = _database.highlighted_element_index(); element_index && !this->is_selectable( *element_index ) )
+            {
+                _database.update_highlighted_element_index( std::nullopt );
+            }
+            this->update();
+        } );
+        QObject::connect( sample_layout.get(), &SampleLayout::layout_changed, this, &ImageViewer::reset_image_rectangle );
+    }
+}
+
+bool ImageViewer::is_multisample() const
+{
+    const auto sample_layout = _database.sample_layout();
+    return sample_layout && sample_layout->sample_count() > 1;
+}
+
+bool ImageViewer::is_selectable( uint32_t element_index ) const
+{
+    const auto sample_layout = _database.sample_layout();
+    return !sample_layout || sample_layout->sample_count() == 0 || sample_layout->is_visible_element( element_index );
+}
+
+QRectF ImageViewer::canvas_to_screen( const QRect& rectangle ) const
+{
+    const auto dimensions = _database.dataset()->spatial_metadata()->dimensions;
+    const auto scale_x = _image_rectangle.width() / dimensions.x;
+    const auto scale_y = _image_rectangle.height() / dimensions.y;
+    return QRectF {
+        _image_rectangle.left() + rectangle.x() * scale_x,
+        _image_rectangle.top() + rectangle.y() * scale_y,
+        rectangle.width() * scale_x,
+        rectangle.height() * scale_y
+    };
 }
 
 void ImageViewer::update_colormap( QSharedPointer<Colormap> colormap )
@@ -62,10 +102,25 @@ void ImageViewer::paintEvent( QPaintEvent* event )
 
     auto painter = QPainter { this };
     painter.setRenderHint( QPainter::Antialiasing );
-    painter.fillRect( _image_rectangle, Qt::black );
 
     const auto dataset = _database.dataset();
     const auto segmentation = _database.segmentation();
+    const auto sample_layout = _database.sample_layout();
+    const auto multisample = this->is_multisample();
+
+    // Black behind the image; with several samples only behind the samples, so the gaps between
+    // them show the background
+    if( multisample )
+    {
+        for( const auto& sample : sample_layout->samples() )
+        {
+            painter.fillRect( this->canvas_to_screen( sample.rectangle() ), Qt::black );
+        }
+    }
+    else
+    {
+        painter.fillRect( _image_rectangle, Qt::black );
+    }
 
     // Render image
     if( const auto colormap = _colormap.lock() )
@@ -117,8 +172,40 @@ void ImageViewer::paintEvent( QPaintEvent* event )
         painter.setOpacity( 1.0 );
     }
 
+    // Samples: hidden ones are blanked out, all are outlined and labelled
+    if( sample_layout && ( multisample || sample_layout->has_hidden_samples() ) )
+    {
+        const auto background = this->palette().color( QPalette::Window );
+        for( const auto& sample : sample_layout->samples() )
+        {
+            const auto rectangle = this->canvas_to_screen( sample.rectangle() );
+            if( !sample.visible )
+            {
+                painter.fillRect( rectangle, background );
+            }
+
+            const auto outline = sample.visible ? sample.color.qcolor() : QColor { 160, 160, 160 };
+            painter.setBrush( Qt::NoBrush );
+            painter.setPen( QPen { QBrush { outline }, 1.5, sample.visible ? Qt::SolidLine : Qt::DashLine } );
+            painter.drawRect( rectangle );
+
+            const auto label = sample.visible ? sample.name : sample.name + " (hidden)";
+            auto label_rectangle = painter.fontMetrics().boundingRect( label ).toRectF().marginsAdded( QMarginsF { 4.0, 1.0, 4.0, 1.0 } );
+            label_rectangle.moveBottomLeft( rectangle.topLeft() + QPointF { 0.0, -2.0 } );
+            if( label_rectangle.top() < 0.0 )
+            {
+                label_rectangle.moveTopLeft( rectangle.topLeft() + QPointF { 2.0, 2.0 } );
+            }
+            painter.setPen( Qt::NoPen );
+            painter.setBrush( QColor { 255, 255, 255, 210 } );
+            painter.drawRoundedRect( label_rectangle, 3.0, 3.0 );
+            painter.setPen( sample.visible ? QColor { 0, 0, 0 } : QColor { 130, 130, 130 } );
+            painter.drawText( label_rectangle, Qt::AlignCenter, label );
+        }
+    }
+
     // Render highlighted element
-    if( const auto element_index = _database.highlighted_element_index(); element_index.has_value() )
+    if( const auto element_index = _database.highlighted_element_index(); element_index.has_value() && this->is_selectable( *element_index ) )
     {
         const auto spatial_metadata = dataset->spatial_metadata();
         const auto dimensions = spatial_metadata->dimensions;
@@ -128,6 +215,16 @@ void ImageViewer::paintEvent( QPaintEvent* event )
         const auto pixelwidth = _image_rectangle.width() / dimensions.x;
         const auto pixelheight = _image_rectangle.height() / dimensions.y;
 
+        // The crosshair spans the sample the pixel belongs to
+        auto bounds = _image_rectangle;
+        if( multisample )
+        {
+            if( const auto sample_index = sample_layout->sample_index( *element_index ); sample_index >= 0 )
+            {
+                bounds = this->canvas_to_screen( sample_layout->sample( static_cast<uint32_t>( sample_index ) ).rectangle() );
+            }
+        }
+
         const QRectF pixel_rectangle {
             _image_rectangle.left() + pixel.x * pixelwidth,
             _image_rectangle.top() + pixel.y * pixelheight,
@@ -135,12 +232,12 @@ void ImageViewer::paintEvent( QPaintEvent* event )
             std::max( 1.0, pixelheight )
         };
         const QRectF vertical {
-            QPointF { pixel_rectangle.left(), _image_rectangle.top() },
-            QPointF { pixel_rectangle.right(), _image_rectangle.bottom() },
+            QPointF { pixel_rectangle.left(), bounds.top() },
+            QPointF { pixel_rectangle.right(), bounds.bottom() },
         };
         const QRectF horizontal {
-            QPointF { _image_rectangle.left(), pixel_rectangle.top() },
-            QPointF { _image_rectangle.right(), pixel_rectangle.bottom() },
+            QPointF { bounds.left(), pixel_rectangle.top() },
+            QPointF { bounds.right(), pixel_rectangle.bottom() },
         };
 
         painter.setBrush( QColor { 255, 255, 255, 50 } );
@@ -152,9 +249,12 @@ void ImageViewer::paintEvent( QPaintEvent* event )
     }
 
     // Render border
-    painter.setPen( Qt::black );
-    painter.setBrush( Qt::NoBrush );
-    painter.drawRect( _image_rectangle );
+    if( !multisample )
+    {
+        painter.setPen( Qt::black );
+        painter.setBrush( Qt::NoBrush );
+        painter.drawRect( _image_rectangle );
+    }
 
     // Render selection polygon
     if( !_selection_polygon.empty() )
@@ -169,10 +269,22 @@ void ImageViewer::paintEvent( QPaintEvent* event )
     }
 
     // Render highlighted element information
-    if( const auto element_index = _database.highlighted_element_index(); element_index.has_value() )
+    if( const auto element_index = _database.highlighted_element_index(); element_index.has_value() && this->is_selectable( *element_index ) )
     {
-        const auto pixel = dataset->spatial_metadata()->coordinates( *element_index );
+        auto pixel = dataset->spatial_metadata()->coordinates( *element_index );
         const auto position = QPointF { 0.0, 0.0 };
+
+        // With several samples, coordinates are given within the sample
+        auto sample_name = QString {};
+        if( multisample )
+        {
+            if( const auto sample_index = sample_layout->sample_index( *element_index ); sample_index >= 0 )
+            {
+                const auto& sample = sample_layout->sample( static_cast<uint32_t>( sample_index ) );
+                pixel = vec2<uint32_t> { pixel.x - sample.x, pixel.y - sample.y };
+                sample_name = sample.name;
+            }
+        }
 
         auto labels_string = QString {
             "x: "
@@ -182,6 +294,11 @@ void ImageViewer::paintEvent( QPaintEvent* event )
             QString::number( pixel.x, 'f', 0 ) +
             '\n' + QString::number( pixel.y, 'f', 0 )
         };
+        if( !sample_name.isEmpty() )
+        {
+            labels_string = "sample:\n" + labels_string;
+            values_string = sample_name + '\n' + values_string;
+        }
 
         if( auto colormap = _colormap.lock() )
         {
@@ -416,7 +533,12 @@ void ImageViewer::mouseReleaseEvent( QMouseEvent* event )
                         const auto screen = this->pixel_to_screen( coordinates );
                         if( _selection_polygon.containsPoint( screen, Qt::OddEvenFill ) )
                         {
-                            segmentation_editor.update_value( spatial_metadata->element_index( coordinates ), segment_number );
+                            // Gaps between samples and hidden samples are not selectable
+                            const auto element_index = spatial_metadata->element_index( coordinates );
+                            if( this->is_selectable( element_index ) )
+                            {
+                                segmentation_editor.update_value( element_index, segment_number );
+                            }
                         }
                     }
                 }
@@ -454,7 +576,8 @@ void ImageViewer::mouseMoveEvent( QMouseEvent* event )
     {
         const auto spatial_metadata = _database.dataset()->spatial_metadata();
         const auto pixel = this->screen_to_pixel( event->position() );
-        _database.update_highlighted_element_index( spatial_metadata->element_index( pixel ) );
+        const auto element_index = spatial_metadata->element_index( pixel );
+        _database.update_highlighted_element_index( this->is_selectable( element_index ) ? std::optional<uint32_t> { element_index } : std::nullopt );
     }
     else
     {
@@ -499,12 +622,43 @@ void ImageViewer::reset_image_rectangle()
 {
     const auto dataset      = _database.dataset();
     const auto dimensions   = dataset->spatial_metadata()->dimensions;
-    const auto scaling      = std::min(
-        ( this->width() - 20.0 ) / dimensions.x,
-        ( this->height() - 20.0 ) / dimensions.y
+
+    // The part of the canvas to fit: the visible samples, or everything
+    auto focus = QRect { 0, 0, static_cast<int>( dimensions.x ), static_cast<int>( dimensions.y ) };
+    if( const auto sample_layout = _database.sample_layout(); sample_layout && this->is_multisample() )
+    {
+        auto visible = QRect {};
+        for( const auto& sample : sample_layout->samples() )
+        {
+            if( sample.visible )
+            {
+                visible = visible.united( sample.rectangle() );
+            }
+        }
+        if( !visible.isEmpty() )
+        {
+            focus = visible;
+        }
+    }
+
+    // Room for the sample labels above the samples
+    const auto margin = this->is_multisample() ? 20.0 + this->fontMetrics().height() : 20.0;
+    const auto scaling = std::min(
+        ( this->width() - 20.0 ) / focus.width(),
+        ( this->height() - margin ) / focus.height()
     );
     _image_rectangle = QRectF { 0.0, 0.0, scaling * dimensions.x, scaling * dimensions.y };
-    _image_rectangle.moveCenter( this->rect().center().toPointF() );
+
+    const auto focus_center = QPointF {
+        ( focus.x() + focus.width() / 2.0 ) * scaling,
+        ( focus.y() + focus.height() / 2.0 ) * scaling
+    };
+    auto center = this->rect().center().toPointF();
+    if( this->is_multisample() )
+    {
+        center.setY( center.y() + this->fontMetrics().height() / 2.0 );
+    }
+    _image_rectangle.translate( center - focus_center );
     this->update();
 }
 void ImageViewer::import_overlay()

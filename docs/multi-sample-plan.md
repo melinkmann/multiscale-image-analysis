@@ -180,6 +180,23 @@ Not done in Phase 1: re-aligning a measurement after import (the transform is sa
 
 Done when: drawing a segment in sample 2 updates spectrum, histogram and boxplot without a noticeable pause on full-size data.
 
+**Result:** written, not yet compiled or run with Qt. The statistics core has its own test, compiled with MSVC and passing (`tests/grouped_statistics_test.cpp`).
+
+- Image viewer: each sample outlined in its colour and labelled; hidden samples are blanked with a dashed outline; hovering and the lasso skip gaps and hidden samples; the info box shows the sample and the position within it; the crosshair stays inside the sample; "Reset View" fits the visible samples.
+- `Segmentation::Editor` records which elements changed and emits `segment_numbers_edited` with them before `segment_numbers_changed`.
+- `grouped_statistics.hpp`: running sums, counts and extremes per group and channel. Elements can move between groups; an extreme is only recomputed when the last element holding it leaves the group (each group counts how many elements hold its minimum and maximum).
+- `segment_statistics.hpp/.cpp`: statistics per segment and sample, updated from the edits, so a lasso stroke costs time in proportion to the pixels it changes rather than the whole dataset. Large edits (over a quarter of the pixels), loading, removing segments and new intensities recompute everything, in up to 8 threads. `Dataset::segmentation_statistics` now returns the visible samples' statistics; `Dataset::segment_statistics` gives them per segment and sample for Phase 3.
+- Visible samples only: spectrum, histogram and boxplot, clustering (K-means, HDBSCAN; hidden samples end up unassigned; Leiden asks to show all samples), "Propagate", and the embedding lasso.
+- Clustering on the dataset leaves out pixels with missing values in the selected channels (gaps, channels a sample lacks) and says how many; before, NaN made scikit-learn fail.
+- Spectrum viewer: channels without values are gaps in the line instead of jumps to ±10^308.
+
+Not done in Phase 2:
+
+- Item 3: the spectrum viewer has no technique switch; each technique keeps its own tab, and hovering links them. Features from another technique (for example an XRF channel image in the LA-ICP-MS tab) are not possible yet.
+- Item 5: long computations still block the window. The incremental statistics remove the main pause while drawing; clustering, embeddings and full statistics recomputations still run in the foreground.
+- Item 6, techniques combined: clustering runs on one technique at a time.
+- The embedding viewer still draws points of hidden samples and of gaps; Phase 4 changes which pixels an embedding contains.
+
 ### Phase 3: overlays
 
 1. "Group by" option in spectrum, histogram and boxplot viewers (4.4).

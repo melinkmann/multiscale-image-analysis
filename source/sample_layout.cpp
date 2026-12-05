@@ -151,6 +151,29 @@ bool SampleLayout::has_hidden_samples() const
     return std::any_of( _samples.begin(), _samples.end(), [] ( const Sample& sample ) { return !sample.visible; } );
 }
 
+SampleLayout::VisibleElements SampleLayout::visible_elements( const SampleLayout* sample_layout, uint32_t element_count )
+{
+    auto visible_elements = VisibleElements {};
+    if( !sample_layout || sample_layout->sample_count() == 0 || sample_layout->element_count() != element_count )
+    {
+        return visible_elements;
+    }
+
+    const auto has_gaps = std::any_of( sample_layout->element_samples().begin(), sample_layout->element_samples().end(), [] ( uint16_t sample ) { return sample == 0; } );
+    if( !has_gaps && !sample_layout->has_hidden_samples() )
+    {
+        return visible_elements;
+    }
+
+    visible_elements._element_samples = &sample_layout->element_samples();
+    visible_elements._visible.assign( sample_layout->sample_count() + 1, 0 );
+    for( uint32_t sample_index = 0; sample_index < sample_layout->sample_count(); ++sample_index )
+    {
+        visible_elements._visible[sample_index + 1] = sample_layout->sample( sample_index ).visible ? 1 : 0;
+    }
+    return visible_elements;
+}
+
 Array<uint16_t> SampleLayout::compute_element_samples() const
 {
     auto element_samples = Array<uint16_t> { this->element_count(), uint16_t { 0 } };

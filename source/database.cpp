@@ -122,6 +122,7 @@ void Database::update_sample_layout( QSharedPointer<SampleLayout> sample_layout 
     if( _sample_layout != sample_layout )
     {
         _sample_layout = sample_layout;
+        _dataset->update_sample_layout( sample_layout );   // segment statistics of the visible samples
         emit sample_layout_changed( _sample_layout );
     }
 }
@@ -203,9 +204,28 @@ void Database::populate_segmentation_menu( QMenu& context_menu, bool enable_prop
                 { 2 * sizeof( float ), sizeof( float ) }
             );
 
+            // Several samples: only the visible samples are labelled and learnt from
+            const auto visible_elements = SampleLayout::visible_elements( _sample_layout.get(), _segmentation->element_count() );
+            auto visible_mask = std::vector<uint8_t> {};
+            auto visible_mask_memoryview = std::optional<py::memoryview> {};
+            if( visible_elements.filters() )
+            {
+                visible_mask.resize( _segmentation->element_count() );
+                for( uint32_t element_index = 0; element_index < _segmentation->element_count(); ++element_index )
+                {
+                    visible_mask[element_index] = visible_elements.contains( element_index ) ? 1 : 0;
+                }
+                visible_mask_memoryview = py::memoryview::from_buffer(
+                    visible_mask.data(),
+                    { visible_mask.size() },
+                    { sizeof( uint8_t ) }
+                );
+            }
+
             using namespace py::literals;
             auto locals = py::dict {
                 "segmentation"_a = segmentation_memoryview,
+                "visible_mask"_a = visible_mask_memoryview,
                 "embedding_indices"_a = embedding_indices_memoryview,
                 "embedding"_a = embedding_coordinates_memoryview,
                 "error"_a = std::string {}
@@ -227,6 +247,11 @@ try:
     indices                     = np.asarray( embedding_indices, copy=False )
     assigned_filter[indices]    = True
     unassigned_filter[indices]  = True
+
+    if visible_mask is not None:
+        visible_mask        = np.asarray( visible_mask, copy=False ).astype( bool )
+        assigned_filter     = assigned_filter & visible_mask
+        unassigned_filter   = unassigned_filter & visible_mask
 
     assigned_filter     = assigned_filter & (segmentation > 0)
     unassigned_filter   = unassigned_filter & (segmentation == 0)

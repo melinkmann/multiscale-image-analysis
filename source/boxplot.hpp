@@ -5,6 +5,7 @@
 #include <qsharedpointer.h>
 
 class Feature;
+class SampleLayout;
 class Segmentation;
 
 // ----- GroupedBoxplot ----- //
@@ -34,6 +35,9 @@ public:
 
     const Array<Statistics>& statistics() const;
 
+    // Projects with several samples: only elements of visible samples count
+    void update_sample_layout( QSharedPointer<const SampleLayout> sample_layout );
+
 signals:
     void segmentation_changed( QSharedPointer<const Segmentation> segmentation );
     void feature_changed( QSharedPointer<const Feature> feature );
@@ -44,6 +48,7 @@ private:
 
     QWeakPointer<const Segmentation> _segmentation;
     QWeakPointer<const Feature> _feature;
+    QSharedPointer<const SampleLayout> _sample_layout;
 
     Computed<Array<Statistics>> _statistics;
 };

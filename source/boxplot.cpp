@@ -1,6 +1,7 @@
 #include "boxplot.hpp"
 
 #include "feature.hpp"
+#include "sample_layout.hpp"
 #include "segmentation.hpp"
 
 // ----- GroupedBoxplot ----- //
@@ -63,6 +64,23 @@ const Array<GroupedBoxplot::Statistics>& GroupedBoxplot::statistics() const
     return *_statistics;
 }
 
+void GroupedBoxplot::update_sample_layout( QSharedPointer<const SampleLayout> sample_layout )
+{
+    if( _sample_layout != sample_layout )
+    {
+        if( _sample_layout )
+        {
+            QObject::disconnect( _sample_layout.get(), nullptr, this, nullptr );
+        }
+        if( _sample_layout = sample_layout )
+        {
+            QObject::connect( _sample_layout.get(), &SampleLayout::visibility_changed, this, [this] { _statistics.invalidate(); } );
+            QObject::connect( _sample_layout.get(), &SampleLayout::layout_changed, this, [this] { _statistics.invalidate(); } );
+        }
+        _statistics.invalidate();
+    }
+}
+
 Array<GroupedBoxplot::Statistics> GroupedBoxplot::compute_statistics() const
 {
     Console::info( "GroupedBoxplot::compute_statistics" );
@@ -77,9 +95,15 @@ Array<GroupedBoxplot::Statistics> GroupedBoxplot::compute_statistics() const
         statistics = Array<Statistics> { segmentation->segment_count(), Statistics {} };
 
         const auto& element_indices = segmentation->element_indices();
+        const auto visible_elements = SampleLayout::visible_elements( _sample_layout.get(), segmentation->element_count() );
         for( uint32_t segment_number = 0; segment_number < segmentation->segment_count(); ++segment_number )
         {
-            auto element_filter_feature = ElementFilterFeature { feature, element_indices[segment_number] };
+            auto segment_elements = element_indices[segment_number];
+            if( visible_elements.filters() )
+            {
+                std::erase_if( segment_elements, [&visible_elements] ( uint32_t element_index ) { return !visible_elements.contains( element_index ); } );
+            }
+            auto element_filter_feature = ElementFilterFeature { feature, std::move( segment_elements ) };
             const auto& extremes = element_filter_feature.extremes();
             const auto& moments = element_filter_feature.moments();
             const auto& quantiles = element_filter_feature.quantiles();

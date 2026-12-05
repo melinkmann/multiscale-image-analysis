@@ -1,5 +1,8 @@
 #include "dataset.hpp"
 
+#include "sample_layout.hpp"
+#include "segment_statistics.hpp"
+
 #include <regex>
 
 #include <qmessagebox.h>
@@ -20,6 +23,7 @@ Dataset::Dataset()
 
     emit _computed_channel_identifiers.changed();
 }
+Dataset::~Dataset() = default;
 
 QString Dataset::identifier() const noexcept
 {
@@ -68,31 +72,40 @@ const Dataset::Statistics& Dataset::statistics() const noexcept
 }
 const Array<Dataset::Statistics>& Dataset::segmentation_statistics( QSharedPointer<const Segmentation> segmentation ) const
 {
+    return this->segment_statistics( segmentation ).visible();
+}
+const SegmentStatistics& Dataset::segment_statistics( QSharedPointer<const Segmentation> segmentation ) const
+{
     const auto segmentation_pointer = segmentation.get();
-    if( !_segmentation_statistics.contains( segmentation_pointer ) )
+    auto iterator = _segmentation_statistics.find( segmentation_pointer );
+    if( iterator == _segmentation_statistics.end() )
     {
-        auto promise = new Computed<Array<Statistics>> { [this, pointer = QWeakPointer { segmentation }]
-        {
-            if( auto segmentation = pointer.lock() )
-            {
-                return this->compute_segmentation_statistics( segmentation );
-            }
-            else
-            {
-                return Array<Statistics> {};
-            }
-        } };
-        _segmentation_statistics[segmentation_pointer] = std::unique_ptr<Computed<Array<Statistics>>>( promise );
+        auto statistics = std::make_unique<SegmentStatistics>( *this, segmentation, _sample_layout );
 
-        QObject::connect( this, &Dataset::intensities_changed, promise, &ComputedObject::invalidate );
-        QObject::connect( segmentation_pointer, &Segmentation::segment_numbers_changed, promise, &ComputedObject::invalidate );
         QObject::connect( segmentation_pointer, &Segmentation::destroyed, this, [this, segmentation_pointer] { _segmentation_statistics.erase( segmentation_pointer ); } );
-        QObject::connect( promise, &ComputedObject::changed, [this, pointer = QWeakPointer { segmentation }]
+        QObject::connect( statistics.get(), &SegmentStatistics::changed, this, [this, pointer = QWeakPointer { segmentation }]
         {
             emit segmentation_statistics_changed( pointer.lock() );
         } );
+        iterator = _segmentation_statistics.emplace( segmentation_pointer, std::move( statistics ) ).first;
     }
-    return **_segmentation_statistics[segmentation_pointer];
+    return *iterator->second;
+}
+
+QSharedPointer<const SampleLayout> Dataset::sample_layout() const noexcept
+{
+    return _sample_layout;
+}
+void Dataset::update_sample_layout( QSharedPointer<const SampleLayout> sample_layout )
+{
+    if( _sample_layout != sample_layout )
+    {
+        _sample_layout = sample_layout;
+        for( auto& [segmentation, statistics] : _segmentation_statistics )
+        {
+            statistics->update_sample_layout( sample_layout );
+        }
+    }
 }
 
 Array<QString> Dataset::compute_channel_identifiers() const

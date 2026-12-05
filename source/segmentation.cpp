@@ -1,5 +1,8 @@
 #include "segmentation.hpp"
 
+#include <algorithm>
+#include <numeric>
+
 // ----- Segment ----- //
 
 const Segmentation& Segment::segmentation() const noexcept
@@ -398,12 +401,59 @@ Segmentation::Editor::~Editor()
     {
         _segmentation.segment( segment_number )->update_element_count( _element_counts[segment_number] );
     }
+
+    // Each element once (the number it had first) and only if it really changed. Editors usually
+    // visit elements in increasing order, so sorting is rarely needed.
+    auto& elements = _edit.elements;
+    auto& previous_numbers = _edit.previous_numbers;
+    const auto strictly_increasing = std::adjacent_find( elements.begin(), elements.end(), [] ( uint32_t a, uint32_t b ) { return a >= b; } ) == elements.end();
+    if( !strictly_increasing )
+    {
+        auto order = std::vector<uint32_t>( elements.size() );
+        std::iota( order.begin(), order.end(), 0u );
+        std::stable_sort( order.begin(), order.end(), [&elements] ( uint32_t a, uint32_t b ) { return elements[a] < elements[b]; } );
+
+        auto sorted = SegmentationEdit {};
+        sorted.elements.reserve( elements.size() );
+        sorted.previous_numbers.reserve( elements.size() );
+        for( const auto index : order )
+        {
+            if( sorted.elements.empty() || sorted.elements.back() != elements[index] )
+            {
+                sorted.elements.push_back( elements[index] );
+                sorted.previous_numbers.push_back( previous_numbers[index] );
+            }
+        }
+        _edit = std::move( sorted );
+    }
+
+    auto kept = size_t { 0 };
+    for( size_t i = 0; i < elements.size(); ++i )
+    {
+        if( _segmentation._segment_numbers[elements[i]] != previous_numbers[i] )
+        {
+            elements[kept] = elements[i];
+            previous_numbers[kept] = previous_numbers[i];
+            ++kept;
+        }
+    }
+    elements.resize( kept );
+    previous_numbers.resize( kept );
+
+    emit _segmentation.segment_numbers_edited( _edit );
     emit _segmentation.segment_numbers_changed();
 }
 
 void Segmentation::Editor::update_value( uint32_t element_index, uint32_t segment_number )
 {
     auto& current_segment_number = _segmentation._segment_numbers[element_index];
+    if( current_segment_number == segment_number )
+    {
+        return;
+    }
+    _edit.elements.push_back( element_index );
+    _edit.previous_numbers.push_back( current_segment_number );
+
     --_element_counts[current_segment_number];
     ++_element_counts[current_segment_number = segment_number];
 }

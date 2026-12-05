@@ -43,6 +43,11 @@ public:
     vec2<uint32_t> screen_to_pixel( QPointF screen ) const;
 
 private:
+    // Projects with several samples (see SampleLayout)
+    bool is_multisample() const;
+    bool is_selectable( uint32_t element_index ) const;   // in a visible sample
+    QRectF canvas_to_screen( const QRect& rectangle ) const;
+
     void reset_image_rectangle();
     void import_overlay();
     void create_screenshot( uint32_t scaling ) const;

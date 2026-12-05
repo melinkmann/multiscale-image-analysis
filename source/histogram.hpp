@@ -5,6 +5,7 @@
 #include <qsharedpointer.h>
 
 class Feature;
+class SampleLayout;
 class Segmentation;
 
 // ----- Histogram ----- //
@@ -24,6 +25,9 @@ public:
     const Array<double>& edges() const;
     const Array<uint32_t>& counts() const;
 
+    // Projects with several samples: only elements of visible samples are counted
+    void update_sample_layout( QSharedPointer<const SampleLayout> sample_layout );
+
 signals:
     void feature_changed( QSharedPointer<const Feature> feature );
     void bincount_changed( uint32_t bincount );
@@ -35,6 +39,7 @@ private:
     Array<uint32_t> compute_counts() const;
 
     QWeakPointer<const Feature> _feature;
+    QSharedPointer<const SampleLayout> _sample_layout;
     uint32_t _bincount;
 
     Computed<Array<double>> _edges;
@@ -61,6 +66,9 @@ public:
     const Array<double>& edges() const;
     const Array<Array<uint32_t>>& counts() const;
 
+    // Projects with several samples: only elements of visible samples are counted
+    void update_sample_layout( QSharedPointer<const SampleLayout> sample_layout );
+
 signals:
     void segmentation_changed( QSharedPointer<const Segmentation> segmentation );
     void feature_changed( QSharedPointer<const Feature> feature );
@@ -74,6 +82,7 @@ private:
 
     QWeakPointer<const Segmentation> _segmentation;
     QWeakPointer<const Feature> _feature;
+    QSharedPointer<const SampleLayout> _sample_layout;
     uint32_t _bincount;
 
     Computed<Array<double>> _edges;

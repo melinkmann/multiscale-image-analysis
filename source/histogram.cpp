@@ -1,6 +1,7 @@
 #include "histogram.hpp"
 
 #include "feature.hpp"
+#include "sample_layout.hpp"
 #include "segmentation.hpp"
 
 // ----- Histogram ----- //
@@ -66,6 +67,23 @@ const Array<uint32_t>& Histogram::counts() const
     return *_counts;
 }
 
+void Histogram::update_sample_layout( QSharedPointer<const SampleLayout> sample_layout )
+{
+    if( _sample_layout != sample_layout )
+    {
+        if( _sample_layout )
+        {
+            QObject::disconnect( _sample_layout.get(), nullptr, this, nullptr );
+        }
+        if( _sample_layout = sample_layout )
+        {
+            QObject::connect( _sample_layout.get(), &SampleLayout::visibility_changed, this, [this] { _counts.invalidate(); } );
+            QObject::connect( _sample_layout.get(), &SampleLayout::layout_changed, this, [this] { _counts.invalidate(); } );
+        }
+        _counts.invalidate();
+    }
+}
+
 Array<double> Histogram::compute_edges() const
 {
     Console::info( "Histogram::compute_edges" );
@@ -106,10 +124,12 @@ Array<uint32_t> Histogram::compute_counts() const
 
         const auto minimum = edges[0];
         const auto binsize = edges[1] - edges[0];
+        const auto visible_elements = SampleLayout::visible_elements( _sample_layout.get(), static_cast<uint32_t>( values.size() ) );
 
-        for( const auto value : values )
+        for( uint32_t element_index = 0; element_index < values.size(); ++element_index )
         {
-            if( std::isnan( value ) )
+            const auto value = values[element_index];
+            if( std::isnan( value ) || !visible_elements.contains( element_index ) )
             {
                 continue;
             }
@@ -206,6 +226,23 @@ const Array<Array<uint32_t>>& StackedHistogram::counts() const
     return *_counts;
 }
 
+void StackedHistogram::update_sample_layout( QSharedPointer<const SampleLayout> sample_layout )
+{
+    if( _sample_layout != sample_layout )
+    {
+        if( _sample_layout )
+        {
+            QObject::disconnect( _sample_layout.get(), nullptr, this, nullptr );
+        }
+        if( _sample_layout = sample_layout )
+        {
+            QObject::connect( _sample_layout.get(), &SampleLayout::visibility_changed, this, [this] { _counts.invalidate(); } );
+            QObject::connect( _sample_layout.get(), &SampleLayout::layout_changed, this, [this] { _counts.invalidate(); } );
+        }
+        _counts.invalidate();
+    }
+}
+
 Array<double> StackedHistogram::compute_edges() const
 {
     Console::info( "StackedHistogram::compute_edges" );
@@ -251,12 +288,13 @@ Array<Array<uint32_t>> StackedHistogram::compute_counts() const
 
             const auto minimum = edges[0];
             const auto binsize = edges[1] - edges[0];
+            const auto visible_elements = SampleLayout::visible_elements( _sample_layout.get(), feature->element_count() );
 
             for( uint32_t element_index = 0; element_index < feature->element_count(); ++element_index )
             {
                 const auto segment_number = segmentation->segment_number( element_index );
                 const auto value = values[element_index];
-                if( std::isnan( value ) )
+                if( std::isnan( value ) || !visible_elements.contains( element_index ) )
                 {
                     continue;
                 }

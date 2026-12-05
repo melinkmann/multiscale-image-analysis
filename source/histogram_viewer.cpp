@@ -24,6 +24,15 @@ HistogramViewer::HistogramViewer( Database& database ) : _database { database }
 
     _segmentation_histogram.update_segmentation( _database.segmentation() );
 
+    // Several samples: hidden samples are not counted
+    _histogram.update_sample_layout( _database.sample_layout() );
+    _segmentation_histogram.update_sample_layout( _database.sample_layout() );
+    QObject::connect( &_database, &Database::sample_layout_changed, this, [this] ( QSharedPointer<SampleLayout> sample_layout )
+    {
+        _histogram.update_sample_layout( sample_layout );
+        _segmentation_histogram.update_sample_layout( sample_layout );
+    } );
+
     QObject::connect( &_histogram, &Histogram::edges_changed, this, [this]
     {
         const auto& edges = _histogram.edges();

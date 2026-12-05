@@ -20,6 +20,45 @@
 #include <qpushbutton.h>
 #include <qtoolbutton.h>
 
+namespace
+{
+    // Channels without values (a sample without the channel, a segment only in hidden samples)
+    // have NaN averages and extremes at the limits of double: not drawn.
+    double drawable( double value )
+    {
+        return std::isfinite( value ) && value < std::numeric_limits<double>::max() && value > std::numeric_limits<double>::lowest()
+            ? value
+            : std::numeric_limits<double>::quiet_NaN();
+    }
+
+    // A polyline with gaps where y is NaN; single points between gaps as dots
+    void draw_polyline( QPainter& painter, const QPolygonF& polyline )
+    {
+        auto begin = qsizetype { 0 };
+        while( begin < polyline.size() )
+        {
+            while( begin < polyline.size() && std::isnan( polyline[begin].y() ) )
+            {
+                ++begin;
+            }
+            auto end = begin;
+            while( end < polyline.size() && !std::isnan( polyline[end].y() ) )
+            {
+                ++end;
+            }
+            if( end - begin == 1 )
+            {
+                painter.drawPoint( polyline[begin] );
+            }
+            else if( end - begin > 1 )
+            {
+                painter.drawPolyline( polyline.constData() + begin, static_cast<int>( end - begin ) );
+            }
+            begin = end;
+        }
+    }
+}
+
 SpectrumViewer::SpectrumViewer( Database& database ) : _database { database }
 {
     this->setMouseTracking( true );
@@ -134,7 +173,7 @@ void SpectrumViewer::render( QPainter& painter )
         const auto& statistics = dataset->statistics();
         for( uint32_t channel_index = 0; channel_index < dataset->channel_count(); ++channel_index )
         {
-            const auto yscreen = this->world_to_screen_y( ( statistics.*statistics_accessor )[channel_index] );
+            const auto yscreen = this->world_to_screen_y( drawable( ( statistics.*statistics_accessor )[channel_index] ) );
             polyline[channel_index].setY( yscreen );
         }
         spectra.push_back( Spectrum { polyline, QColor { config::palette[900] } } );
@@ -149,7 +188,7 @@ void SpectrumViewer::render( QPainter& painter )
             const auto& statistics = segmentation_statistics[segment_number];
             for( uint32_t channel_index = 0; channel_index < dataset->channel_count(); ++channel_index )
             {
-                const auto yscreen = this->world_to_screen_y( ( statistics.*statistics_accessor )[channel_index] );
+                const auto yscreen = this->world_to_screen_y( drawable( ( statistics.*statistics_accessor )[channel_index] ) );
                 polyline[channel_index].setY( yscreen );
             }
             spectra.push_back( Spectrum { polyline, segment->color().qcolor() } );
@@ -161,7 +200,7 @@ void SpectrumViewer::render( QPainter& painter )
         const auto& spectrum = _imported_spectra[spectrum_index];
         for( uint32_t channel_index = 0; channel_index < dataset->channel_count(); ++channel_index )
         {
-            const auto yscreen = this->world_to_screen_y( spectrum.values[channel_index] );
+            const auto yscreen = this->world_to_screen_y( drawable( spectrum.values[channel_index] ) );
             polyline[channel_index].setY( yscreen );
         }
         spectra.push_back( Spectrum { polyline, spectrum.color, spectrum_index } );
@@ -172,7 +211,7 @@ void SpectrumViewer::render( QPainter& painter )
         const auto element_intensities = dataset->element_intensities( *highlighted_element_index );
         for( uint32_t channel_index = 0; channel_index < dataset->channel_count(); ++channel_index )
         {
-            const auto yscreen = this->world_to_screen_y( element_intensities[channel_index] );
+            const auto yscreen = this->world_to_screen_y( drawable( element_intensities[channel_index] ) );
             polyline[channel_index].setY( yscreen );
         }
         spectra.push_back( Spectrum { polyline, QColor { config::palette[500] } } );
@@ -191,6 +230,10 @@ void SpectrumViewer::render( QPainter& painter )
             for( const auto& spectrum : spectra )
             {
                 const auto yscreen = spectrum.polyline[channel_index].y();
+                if( std::isnan( yscreen ) )
+                {
+                    continue;
+                }
                 yminimum = std::min( yminimum, yscreen );
                 ymaximum = std::max( ymaximum, yscreen );
             }
@@ -243,7 +286,7 @@ void SpectrumViewer::render( QPainter& painter )
         for( const auto& spectrum : spectra )
         {
             painter.setPen( QPen { QBrush { spectrum.color }, 2.0 } );
-            painter.drawPolyline( spectrum.polyline );
+            draw_polyline( painter, spectrum.polyline );
         }
     }
     else if( _visualization_mode == VisualizationMode::eLollipop )
@@ -254,7 +297,10 @@ void SpectrumViewer::render( QPainter& painter )
             painter.setBrush( QBrush { spectrum.color } );
             for( uint32_t channel_index = 0; channel_index < dataset->channel_count(); ++channel_index )
             {
-                painter.drawEllipse( spectrum.polyline[channel_index], 3.0, 3.0 );
+                if( !std::isnan( spectrum.polyline[channel_index].y() ) )
+                {
+                    painter.drawEllipse( spectrum.polyline[channel_index], 3.0, 3.0 );
+                }
             }
         }
     }

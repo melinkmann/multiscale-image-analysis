@@ -19,6 +19,13 @@ BoxplotViewer::BoxplotViewer( Database& database ) : _database { database }
     this->setMouseTracking( true );
 
     _boxplot.update_segmentation( _database.segmentation() );
+
+    // Several samples: hidden samples do not count
+    _boxplot.update_sample_layout( _database.sample_layout() );
+    QObject::connect( &_database, &Database::sample_layout_changed, this, [this] ( QSharedPointer<SampleLayout> sample_layout )
+    {
+        _boxplot.update_sample_layout( sample_layout );
+    } );
     QObject::connect( &_boxplot, &GroupedBoxplot::statistics_changed, this, qOverload<>( &QWidget::update ) );
 
     const auto update_xaxis = [this]

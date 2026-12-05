@@ -4,6 +4,10 @@
 
 #include <unordered_map>
 #include <qobject.h>
+#include <qsharedpointer.h>
+
+class SampleLayout;
+class SegmentStatistics;
 
 // ----- Dataset ----- //
 
@@ -53,6 +57,7 @@ public:
     };
 
     Dataset();
+    ~Dataset() override;
 
     QString identifier() const noexcept;
     void update_identifier( const QString& identifier );
@@ -104,7 +109,14 @@ public:
 
     void visit( auto&& callable ) const;
     const Statistics& statistics() const noexcept;
+
+    // Statistics per segment. With a sample layout (projects with several samples), only the
+    // visible samples count; segment_statistics() also has them per segment and sample.
     const Array<Statistics>& segmentation_statistics( QSharedPointer<const Segmentation> segmentation ) const;
+    const SegmentStatistics& segment_statistics( QSharedPointer<const Segmentation> segmentation ) const;
+
+    QSharedPointer<const SampleLayout> sample_layout() const noexcept;
+    void update_sample_layout( QSharedPointer<const SampleLayout> sample_layout );
 
 signals:
     void identifier_changed( const QString& ) const;
@@ -118,7 +130,6 @@ signals:
 protected:
     virtual Array<QString> compute_channel_identifiers() const;
     virtual Statistics compute_statistics() const = 0;
-    virtual Array<Statistics> compute_segmentation_statistics( QSharedPointer<const Segmentation> segmentation ) const = 0;
 
     QString _identifier { "Dataset" };
 
@@ -129,7 +140,8 @@ protected:
     std::unique_ptr<SpatialMetadata> _spatial_metadata;
 
     Computed<Statistics> _statistics;
-    mutable std::unordered_map<const Segmentation*, std::unique_ptr<Computed<Array<Statistics>>>> _segmentation_statistics;
+    QSharedPointer<const SampleLayout> _sample_layout;
+    mutable std::unordered_map<const Segmentation*, std::unique_ptr<SegmentStatistics>> _segmentation_statistics;
 };
 
 // ----- TensorDataset ----- //
@@ -433,77 +445,6 @@ private:
 
         return statistics;
     }
-    // Per segment, skipping missing values as above. A segment (or channel) without values keeps
-    // the previous behaviour for empty segments: average NaN, extremes at the type limits.
-    Array<Statistics> compute_segmentation_statistics( QSharedPointer<const Segmentation> segmentation ) const override
-    {
-        const auto channel_count = this->channel_count();
-        const auto segment_count = segmentation->segment_count();
-
-        auto segmentation_statistics = Array<Statistics> { segment_count, Statistics {} };
-        for( auto& statistics : segmentation_statistics )
-        {
-            statistics.channel_minimums = Array<double> { channel_count, std::numeric_limits<double>::max() };
-            statistics.channel_maximums = Array<double> { channel_count, std::numeric_limits<double>::lowest() };
-            statistics.channel_averages = Array<double> { channel_count, 0.0 };
-        }
-        auto counts = std::vector<uint64_t>( static_cast<size_t>( segment_count ) * channel_count, 0 );
-
-        const auto* value_pointer = _intensities.data();
-        for( uint32_t element_index = 0; element_index < this->element_count(); ++element_index )
-        {
-            const auto segment_number = segmentation->segment_number( element_index );
-            auto& statistics = segmentation_statistics[segment_number];
-            auto* segment_counts = counts.data() + static_cast<size_t>( segment_number ) * channel_count;
-
-            for( uint32_t channel_index = 0; channel_index < channel_count; ++channel_index, ++value_pointer )
-            {
-                const auto value = static_cast<double>( *value_pointer );
-                if( std::isnan( value ) )
-                {
-                    continue;
-                }
-                statistics.channel_minimums[channel_index] = std::min( statistics.channel_minimums[channel_index], value );
-                statistics.channel_maximums[channel_index] = std::max( statistics.channel_maximums[channel_index], value );
-                statistics.channel_averages[channel_index] += value;
-                ++segment_counts[channel_index];
-            }
-        }
-
-        for( uint32_t segment_index = 0; segment_index < segment_count; ++segment_index )
-        {
-            auto& statistics = segmentation_statistics[segment_index];
-            const auto* segment_counts = counts.data() + static_cast<size_t>( segment_index ) * channel_count;
-
-            for( uint32_t channel_index = 0; channel_index < channel_count; ++channel_index )
-            {
-                statistics.channel_averages[channel_index] = segment_counts[channel_index] > 0
-                    ? statistics.channel_averages[channel_index] / static_cast<double>( segment_counts[channel_index] )
-                    : std::numeric_limits<double>::quiet_NaN();
-            }
-
-            statistics.minimum = std::numeric_limits<double>::max();
-            statistics.maximum = std::numeric_limits<double>::lowest();
-            statistics.average = 0.0;
-
-            auto present_channels = uint32_t { 0 };
-            for( uint32_t channel_index = 0; channel_index < channel_count; ++channel_index )
-            {
-                if( segment_counts[channel_index] == 0 )
-                {
-                    continue;
-                }
-                statistics.minimum = std::min( statistics.minimum, statistics.channel_minimums[channel_index] );
-                statistics.maximum = std::max( statistics.maximum, statistics.channel_maximums[channel_index] );
-                statistics.average += statistics.channel_averages[channel_index];
-                ++present_channels;
-            }
-            statistics.average = present_channels > 0 ? statistics.average / present_channels : std::numeric_limits<double>::quiet_NaN();
-        }
-
-        return segmentation_statistics;
-    }
-
     // Reorders the values it is given.
     static double median( std::vector<double>& values )
     {

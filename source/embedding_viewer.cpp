@@ -662,10 +662,15 @@ void EmbeddingViewer::mouseReleaseEvent( QMouseEvent* event )
             const auto segment_number = _selection_mode == InteractionMode::eGrowSegment ? _database.active_segment()->number() : 0;
             const auto segmentation_numbers = _renderer->update_segmentation( _projection_matrix, selection_polygon, segment_number );
 
+            // Several samples: points of hidden samples keep their segment
+            const auto visible_elements = SampleLayout::visible_elements( _database.sample_layout().get(), _database.segmentation()->element_count() );
             auto editor = _database.segmentation()->editor();
             for( uint32_t element_index = 0; element_index < segmentation_numbers.size(); ++element_index )
             {
-                editor.update_value( element_index, segmentation_numbers[element_index] );
+                if( visible_elements.contains( element_index ) )
+                {
+                    editor.update_value( element_index, segmentation_numbers[element_index] );
+                }
             }
         }
 

@@ -235,6 +235,31 @@ SegmentationCreator::SegmentationCreator( const Database& database ) : QDialog {
             return;
         }
 
+        // Several samples: only the visible samples are clustered (hidden ones end up unassigned).
+        // Leiden partitions the embedding's whole graph, so it needs all samples.
+        const auto sample_layout = _database.sample_layout();
+        if( algorithm_combobox->currentText() == "Leiden" && sample_layout && sample_layout->has_hidden_samples() )
+        {
+            QMessageBox::critical( nullptr, "Create Segmentation...", "Leiden algorithm requires all samples: show the hidden samples first" );
+            return;
+        }
+        const auto visible_elements = SampleLayout::visible_elements( sample_layout.get(), segmentation->element_count() );
+        auto visible_mask = std::vector<uint8_t> {};
+        auto visible_mask_memoryview = std::optional<py::memoryview> {};
+        if( visible_elements.filters() && algorithm_combobox->currentText() != "Leiden" )
+        {
+            visible_mask.resize( segmentation->element_count() );
+            for( uint32_t element_index = 0; element_index < segmentation->element_count(); ++element_index )
+            {
+                visible_mask[element_index] = visible_elements.contains( element_index ) ? 1 : 0;
+            }
+            visible_mask_memoryview = py::memoryview::from_buffer(
+                visible_mask.data(),
+                { visible_mask.size() },
+                { sizeof( uint8_t ) }
+            );
+        }
+
         auto dataset_memoryview = std::optional<py::memoryview> {};
         dataset->visit( [&dataset_memoryview] ( const auto& dataset )
         {
@@ -281,6 +306,8 @@ SegmentationCreator::SegmentationCreator( const Database& database ) : QDialog {
         auto locals = py::dict {
             "segmentation"_a = segmentation_memoryview,
             "segment_number"_a = segment_number,
+            "visible_mask"_a = visible_mask_memoryview,
+            "incomplete_count"_a = 0,
             "target"_a = target_combobox->currentText().toStdString(),
 
             "dataset"_a = dataset_memoryview,
@@ -320,6 +347,11 @@ try:
     element_indices = ( np.argwhere( segmentation == segment_number ) if segment_number >= 0 else np.arange( segmentation.shape[0] ) ).astype( np.uint32 ).flatten()
     print( f"[Segmentation] Element indices: ({element_indices.shape}, {element_indices.dtype}) " )
 
+    if visible_mask is not None:
+        visible_mask    = np.asarray( visible_mask, copy=False ).astype( bool )
+        element_indices = element_indices[visible_mask[element_indices]]
+        print( f"[Segmentation] Element indices in visible samples: ({element_indices.shape}, {element_indices.dtype}) " )
+
     algorithm_input = None
     if target == "Dataset":
         dataset         = np.asarray( dataset, copy=False )
@@ -329,6 +361,17 @@ try:
             algorithm_input = dataset
         else:
             algorithm_input = dataset[np.ix_(element_indices, channel_indices)]
+
+        # Missing values (gaps between samples, channels a sample does not have): such elements
+        # stay unassigned. Checked in blocks, the dataset may be larger than memory.
+        complete = np.ones( algorithm_input.shape[0], dtype=bool )
+        for start in range( 0, algorithm_input.shape[0], 65536 ):
+            complete[start:start + 65536] = ~np.isnan( algorithm_input[start:start + 65536] ).any( axis=1 )
+        if not np.all( complete ):
+            incomplete_count = int( np.count_nonzero( ~complete ) )
+            print( f"[Segmentation] Leaving out {incomplete_count} elements with missing values" )
+            algorithm_input = algorithm_input[complete]
+            element_indices = element_indices[complete]
 
     elif target == "Embedding":
         if embedding is None:
@@ -468,6 +511,14 @@ except Exception as exception:
         {
             const auto segment_numbers = locals["segment_numbers"].cast<py::array_t<uint32_t>>();
             const auto segment_numbers_maximum = locals["segment_numbers_maximum"].cast<uint32_t>();
+
+            // Gaps between samples are already excluded by the visibility mask: these are pixels of samples
+            const auto incomplete_count = locals["incomplete_count"].cast<int64_t>();
+            if( incomplete_count > 0 )
+            {
+                QMessageBox::information( nullptr, "Create Segmentation...", QString { "%1 pixel(s) have missing values in the selected channels "
+                    "(for example a channel that one sample does not have). They are left unassigned." }.arg( incomplete_count ) );
+            }
 
             if( segment_numbers_maximum > 20 )
             {

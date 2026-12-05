@@ -59,6 +59,29 @@ public:
     bool is_visible_element( uint32_t element_index ) const;
     bool has_hidden_samples() const;
 
+    // For loops over all elements: whether an element lies in a visible sample. Made by
+    // visible_elements() for a layout that may be null; without a layout (or one that does not
+    // fit `element_count`) every element counts as visible.
+    class VisibleElements
+    {
+    public:
+        bool contains( uint32_t element_index ) const
+        {
+            return !_element_samples || _visible[( *_element_samples )[element_index]] != 0;
+        }
+        // False if every element is visible (no layout, no gaps, no hidden samples)
+        bool filters() const noexcept
+        {
+            return _element_samples != nullptr;
+        }
+
+    private:
+        friend class SampleLayout;
+        const Array<uint16_t>* _element_samples = nullptr;
+        std::vector<uint8_t> _visible;     // by sample index + 1; [0]: the gaps
+    };
+    static VisibleElements visible_elements( const SampleLayout* sample_layout, uint32_t element_count );
+
 signals:
     void layout_changed() const;        // canvas size or sample positions
     void samples_changed() const;       // names or colours

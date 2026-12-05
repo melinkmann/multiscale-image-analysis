@@ -45,6 +45,15 @@ private:
     vec4<float> _color;
 };
 
+// The elements an editor changed, with their segment numbers before the edit (each element once,
+// in increasing order; elements whose number ended up unchanged are left out). Their new numbers
+// are the segmentation's current ones.
+struct SegmentationEdit
+{
+    std::vector<uint32_t> elements;
+    std::vector<uint32_t> previous_numbers;
+};
+
 class Segmentation : public QObject
 {
     Q_OBJECT
@@ -69,6 +78,7 @@ public:
 
         Segmentation& _segmentation;
         std::vector<uint32_t> _element_counts;
+        SegmentationEdit _edit;
     };
 
     Segmentation( uint32_t element_count );
@@ -101,6 +111,10 @@ public:
     void assign( const Segmentation& other, Array<uint32_t> segment_numbers );
 
 signals:
+    // An editor emits segment_numbers_edited (what changed) right before segment_numbers_changed;
+    // every other change of the numbers (loading, removing segments, assign) only emits
+    // segment_numbers_changed.
+    void segment_numbers_edited( const SegmentationEdit& edit ) const;
     void segment_numbers_changed() const;
     void element_colors_changed() const;
     void element_indices_changed() const;
