@@ -127,6 +127,11 @@ public:
 
     void mark_modified();
 
+    // Accepted dialogs with their settings, oldest first: how the project's results were made
+    // (plan Phase 5). Saved in the project file.
+    const nlohmann::json& history() const noexcept;
+    void record( const std::string& kind, const nlohmann::json& settings );
+
     // Transforms between the alignment dialog (pixel corners at whole numbers) and the project
     // file (pixel centres at whole numbers), see plan section 4.3
     static QTransform corner_to_centre( const QTransform& transform );
@@ -185,4 +190,5 @@ private:
     std::vector<Technique> _techniques;
     std::map<uint32_t, std::vector<Measurement>> _measurements;   // by sample id
     std::vector<std::unique_ptr<Database>> _databases;
+    nlohmann::json _history = nlohmann::json::array();
 };

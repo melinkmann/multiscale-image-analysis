@@ -2,8 +2,12 @@
 
 #include "configuration.hpp"
 #include "console.hpp"
+#include "feature_selector.hpp"
 #include "number_input.hpp"
+#include "segment_selector.hpp"
 #include "string_input.hpp"
+
+#include <array>
 
 #include <qabstractbutton.h>
 #include <qboxlayout.h>
@@ -168,6 +172,68 @@ void Settings::remove_method( const std::string& name )
     }
 }
 
+namespace
+{
+    constexpr auto method_format = "mia-method";
+    constexpr auto method_version = 1;
+
+    // Values outside of dialogs that belong to a method
+    constexpr std::array<const char*, 4> method_value_keys { "channel_alignment_options", "alignment_resampling", "plot_grouping", "histogram_display" };
+}
+
+nlohmann::json Settings::current_method()
+{
+    const auto& document = Settings::document();
+    auto values = nlohmann::json::object();
+    if( document.contains( "values" ) && document["values"].is_object() )
+    {
+        for( const auto key : method_value_keys )
+        {
+            if( document["values"].contains( key ) )
+            {
+                values[key] = document["values"][key];
+            }
+        }
+    }
+
+    auto method = nlohmann::json::object();
+    method["format"] = method_format;
+    method["version"] = method_version;
+    method["application_version"] = config::application_version_string;
+    method["dialogs"] = document.contains( "last" ) && document["last"].is_object() ? document["last"] : nlohmann::json::object();
+    method["values"] = values;
+    return method;
+}
+bool Settings::is_method( const nlohmann::json& method )
+{
+    return method.is_object() && method.contains( "format" ) && method["format"] == method_format && method.contains( "dialogs" ) && method["dialogs"].is_object();
+}
+bool Settings::apply_method( const nlohmann::json& method )
+{
+    if( !Settings::is_method( method ) )
+    {
+        return false;
+    }
+
+    auto& document = Settings::document();
+    for( const auto& [group, values] : method["dialogs"].items() )
+    {
+        document["last"][group] = values;
+    }
+    if( method.contains( "values" ) && method["values"].is_object() )
+    {
+        for( const auto key : method_value_keys )
+        {
+            if( method["values"].contains( key ) )
+            {
+                document["values"][key] = method["values"][key];
+            }
+        }
+    }
+    Settings::save();
+    return true;
+}
+
 nlohmann::json Settings::value( const std::string& key, const nlohmann::json& fallback )
 {
     const auto& document = Settings::document();
@@ -210,6 +276,12 @@ namespace
             return;
         }
         if( qobject_cast<NumberInput*>( widget ) || qobject_cast<StringInput*>( widget ) )
+        {
+            return;
+        }
+        // Segments and features differ between projects: a remembered "Filter" could silently
+        // pick an unrelated segment of the same name
+        if( qobject_cast<SegmentSelector*>( widget ) || qobject_cast<FeatureSelector*>( widget ) )
         {
             return;
         }
@@ -381,7 +453,12 @@ void DialogSettings::attach( QDialog& dialog, const std::string& group, bool pre
 
     QObject::connect( &dialog, &QDialog::accepted, &dialog, [&dialog, group]
     {
-        Settings::update_last( group, DialogSettings::capture( dialog ) );
+        const auto values = DialogSettings::capture( dialog );
+        Settings::update_last( group, values );
+        if( DialogSettings::accepted )
+        {
+            DialogSettings::accepted( group, values );
+        }
     } );
 
     if( !presets_button )

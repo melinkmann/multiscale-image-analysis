@@ -253,6 +253,14 @@ Not done in Phase 4: a point size for training points separate from the existing
 
 Bundle settings into methods (4.5), apply a method to a new project, and record provenance in saved results.
 
+**Result:** written, not yet compiled or run with Qt.
+
+- The embedding creator, segmentation creator and "Replace Missing Values" dialog open with the values used last and have a "Presets" button (save the current values under a name, fill in saved ones, delete). Segment and feature choices (such as "Filter") are not remembered, because they differ between projects; neither are channel selections, file paths or sample lists.
+- **Methods** menu: "Save Current Settings as Method..." bundles the values used last of every dialog with the channel alignment options, alignment resampling, plot grouping and histogram display. "Apply Method" makes a method's values the values used last, so dialogs opened afterwards and projects opened or samples added afterwards use them. "Export Method" and "Import Method..." share a method as a `.miamethod.json` file. "Delete Method".
+- **Provenance:** every accepted dialog that remembers values is also recorded in the open project's history (time, dialog, visible samples, all values), saved in `project.miaproj` under `"history"`; "Methods > Project History..." shows it. Embeddings additionally carry their full settings and model (Phase 4, "Embedding > Settings").
+
+Not done in Phase 5: the other dialogs (sample arrangement, dataset alignment, import) don't remember values beyond what they already did; the history is not shown per segmentation, only for the whole project; applying a method does not change an open project's plot grouping until it is reopened.
+
 ## 6. Testing
 
 - Python logic (channel matching, pipeline, projection) gets pytest tests in Phase 0.

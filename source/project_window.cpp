@@ -19,7 +19,10 @@
 #include <qdir.h>
 #include <qdockwidget.h>
 #include <qevent.h>
+#include <qfile.h>
 #include <qfiledialog.h>
+#include <qfileinfo.h>
+#include <qfontdatabase.h>
 #include <qformlayout.h>
 #include <qicon.h>
 #include <qinputdialog.h>
@@ -30,6 +33,7 @@
 #include <qmenubar.h>
 #include <qmessagebox.h>
 #include <qpixmap.h>
+#include <qplaintextedit.h>
 #include <qstackedwidget.h>
 #include <qstatusbar.h>
 #include <qtabwidget.h>
@@ -78,6 +82,134 @@ namespace
         if( name.contains( "ftir" ) || name.contains( "ir_" ) ) return "FTIR";
         if( name.contains( "sims" ) ) return "SIMS";
         return techniques.isEmpty() ? QString { "Technique 1" } : techniques.front();
+    }
+}
+
+namespace
+{
+    // Shows JSON text read-only
+    void show_json( QWidget* parent, const QString& title, const nlohmann::json& json )
+    {
+        auto dialog = QDialog { parent };
+        dialog.setWindowTitle( title );
+        dialog.resize( 560, 640 );
+        auto text = new QPlainTextEdit { QString::fromStdString( json.dump( 1 ) ) };
+        text->setReadOnly( true );
+        text->setFont( QFontDatabase::systemFont( QFontDatabase::FixedFont ) );
+        auto buttons = new QDialogButtonBox { QDialogButtonBox::Close };
+        auto layout = new QVBoxLayout { &dialog };
+        layout->addWidget( text, 1 );
+        layout->addWidget( buttons );
+        QObject::connect( buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject );
+        dialog.exec();
+    }
+
+    // Methods (plan section 4.5): the values used last of every dialog plus alignment and
+    // display values, saved under a name, applied, or shared as a file
+    void populate_methods_menu( QMenu& menu, QWidget* parent, Project* project )
+    {
+        menu.clear();
+
+        menu.addAction( "Save Current Settings as Method...", parent, [parent]
+        {
+            auto accepted = false;
+            const auto name = QInputDialog::getText( parent, "Save Method", "Name:", QLineEdit::Normal, "", &accepted ).trimmed();
+            if( !accepted || name.isEmpty() )
+            {
+                return;
+            }
+            const auto names = Settings::method_names();
+            if( std::find( names.begin(), names.end(), name.toStdString() ) != names.end()
+                && QMessageBox::question( parent, "Save Method", QString { "Replace the method '%1'?" }.arg( name ) ) != QMessageBox::Yes )
+            {
+                return;
+            }
+            Settings::save_method( name.toStdString(), Settings::current_method() );
+        } );
+
+        const auto names = Settings::method_names();
+        auto apply_menu = menu.addMenu( "Apply Method" );
+        auto export_menu = menu.addMenu( "Export Method" );
+        auto delete_menu = menu.addMenu( "Delete Method" );
+        for( const auto& name : names )
+        {
+            const auto label = QString::fromStdString( name );
+            apply_menu->addAction( label, parent, [parent, name, label]
+            {
+                const auto method = Settings::method( name );
+                if( !method || QMessageBox::question( parent, "Apply Method",
+                    QString { "Use the settings of '%1' from now on?\n\nDialogs opened afterwards start with its values; the plot grouping and "
+                              "alignment options apply to projects opened or samples added afterwards. Your current settings are replaced: "
+                              "save them as a method first to keep them." }.arg( label ) ) != QMessageBox::Yes )
+                {
+                    return;
+                }
+                if( !Settings::apply_method( *method ) )
+                {
+                    QMessageBox::warning( parent, "Apply Method", "The method could not be read." );
+                }
+            } );
+            export_menu->addAction( label, parent, [parent, name, label]
+            {
+                const auto method = Settings::method( name );
+                const auto filepath = QFileDialog::getSaveFileName( parent, "Export Method...", label + ".miamethod.json", "*.json" );
+                if( !method || filepath.isEmpty() )
+                {
+                    return;
+                }
+                auto file = QFile { filepath };
+                const auto text = method->dump( 2 );
+                if( !file.open( QFile::WriteOnly ) || file.write( text.data(), static_cast<qint64>( text.size() ) ) != static_cast<qint64>( text.size() ) )
+                {
+                    QMessageBox::critical( parent, "Export Method...", "The file could not be written." );
+                }
+            } );
+            delete_menu->addAction( label, parent, [parent, name, label]
+            {
+                if( QMessageBox::question( parent, "Delete Method", QString { "Delete the method '%1'?" }.arg( label ) ) == QMessageBox::Yes )
+                {
+                    Settings::remove_method( name );
+                }
+            } );
+        }
+        apply_menu->setEnabled( !names.empty() );
+        export_menu->setEnabled( !names.empty() );
+        delete_menu->setEnabled( !names.empty() );
+
+        menu.addAction( "Import Method...", parent, [parent]
+        {
+            const auto filepath = QFileDialog::getOpenFileName( parent, "Import Method...", "", "*.json" );
+            if( filepath.isEmpty() )
+            {
+                return;
+            }
+            auto file = QFile { filepath };
+            const auto method = file.open( QFile::ReadOnly ) ? nlohmann::json::parse( file.readAll().toStdString(), nullptr, false ) : nlohmann::json {};
+            if( !Settings::is_method( method ) )
+            {
+                QMessageBox::critical( parent, "Import Method...", "This file is not a MIA method." );
+                return;
+            }
+            auto name = QFileInfo { filepath }.fileName();
+            name.remove( ".miamethod.json" ).remove( ".json" );
+            auto accepted = false;
+            name = QInputDialog::getText( parent, "Import Method", "Name:", QLineEdit::Normal, name, &accepted ).trimmed();
+            if( accepted && !name.isEmpty() )
+            {
+                Settings::save_method( name.toStdString(), method );
+            }
+        } );
+
+        menu.addSeparator();
+        auto history_action = menu.addAction( "Project History...", parent, [parent, project]
+        {
+            if( project )
+            {
+                show_json( parent, "Project History", project->history() );
+            }
+        } );
+        history_action->setEnabled( project != nullptr );
+        history_action->setToolTip( "The settings of every embedding, segmentation and other dialog accepted in this project" );
     }
 }
 
@@ -138,12 +270,25 @@ ProjectWindow::ProjectWindow() : QMainWindow {}
     samples_menu->addAction( "Arrange Samples...", this, [this] { this->arrange_samples(); } );
     samples_menu->addAction( "Remove Selected Sample", this, [this] { this->remove_sample(); } );
 
+    auto methods_menu = this->menuBar()->addMenu( "Methods" );
+    QObject::connect( methods_menu, &QMenu::aboutToShow, this, [this, methods_menu] { populate_methods_menu( *methods_menu, this, _project.get() ); } );
+
+    // Accepted dialogs go into the open project's history
+    DialogSettings::accepted = [this] ( const std::string& group, const nlohmann::json& values )
+    {
+        if( _project )
+        {
+            _project->record( group, values );
+        }
+    };
+
     this->refresh_title();
     this->statusBar();
 }
 
 ProjectWindow::~ProjectWindow()
 {
+    DialogSettings::accepted = nullptr;
     this->close_project();
 }
 

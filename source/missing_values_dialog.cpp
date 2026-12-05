@@ -1,4 +1,5 @@
 #include "missing_values_dialog.hpp"
+#include "settings.hpp"
 
 #include "database.hpp"
 #include "dataset.hpp"
@@ -183,6 +184,8 @@ MissingValuesDialog::MissingValuesDialog( QSharedPointer<Dataset> dataset ) : QD
         dataset->replace_missing_values( settings );
         this->accept();
     } );
+
+    DialogSettings::attach( *this, "missing_values" );
 }
 
 MissingValuesDialog::Summary MissingValuesDialog::summarize( const QSharedPointer<Dataset>& dataset )

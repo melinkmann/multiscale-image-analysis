@@ -153,3 +153,19 @@ py -m unittest discover -s tests
       B has): MIA names the sample and the channels and creates nothing.
 - [ ] Two techniques at once with weights: the "Modality Contributions" dialog shows one row per
       technique and selection type; a total weight of 0 is refused.
+
+## Phase 5: methods
+
+- [ ] Segmentation > Create with K-means, 7 clusters: reopen the dialog, it shows K-means and 7.
+      The "Filter" segment is not remembered.
+- [ ] Embedding > Create with UMAP, 30 neighbours: reopen, the values are back. The channel
+      selection and the file path are not.
+- [ ] Presets in the embedding creator: "Save as..." "fast", change values, choose "fast": the
+      values return. Delete "fast".
+- [ ] Methods > Save Current Settings as Method... "Test". Change the segmentation settings, then
+      Methods > Apply Method > Test: the segmentation dialog shows the method's values again.
+- [ ] Methods > Export Method > Test writes `Test.miamethod.json`; Import Method... with that file
+      under another name; importing any other JSON file is refused.
+- [ ] Methods > Project History... lists the segmentation and embedding just made, with time,
+      visible samples and values. Save, close and reopen the project: the history is still there.
+- [ ] A project saved before Phase 5 opens; its history is empty.

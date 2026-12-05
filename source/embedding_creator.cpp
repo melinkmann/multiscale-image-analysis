@@ -1,4 +1,5 @@
 #include "embedding_creator.hpp"
+#include "settings.hpp"
 
 #include "database.hpp"
 #include "embedding.hpp"
@@ -704,6 +705,8 @@ EmbeddingCreator::EmbeddingCreator() : QDialog {}
         _embedding = embedding;
         this->accept();
     } );
+
+    DialogSettings::attach( *this, "embedding_creator" );
 }
 
 const std::filesystem::path& EmbeddingCreator::filepath() const noexcept

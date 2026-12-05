@@ -5,6 +5,7 @@
 #include "segmentation.hpp"
 #include "settings.hpp"
 
+#include <qdatetime.h>
 #include <qcolor.h>
 #include <qfile.h>
 #include <qsavefile.h>
@@ -918,6 +919,32 @@ QTransform Project::centre_to_corner( const QTransform& transform )
     return QTransform::fromTranslate( -0.5, -0.5 ) * transform * QTransform::fromTranslate( 0.5, 0.5 );
 }
 
+const nlohmann::json& Project::history() const noexcept
+{
+    return _history;
+}
+void Project::record( const std::string& kind, const nlohmann::json& settings )
+{
+    auto visible_samples = nlohmann::json::array();
+    if( _sample_layout )
+    {
+        for( const auto& sample : _sample_layout->samples() )
+        {
+            if( sample.visible )
+            {
+                visible_samples.push_back( sample.name.toStdString() );
+            }
+        }
+    }
+    _history.push_back( nlohmann::json {
+        { "time", QDateTime::currentDateTime().toString( Qt::ISODate ).toStdString() },
+        { "kind", kind },
+        { "visible_samples", visible_samples },
+        { "settings", settings }
+    } );
+    this->mark_modified();
+}
+
 nlohmann::json Project::transform_to_json( const QTransform& transform )
 {
     // Row-major 3 x 3 matrix acting on column vectors (x, y, 1), as in NumPy
@@ -1005,6 +1032,7 @@ bool Project::save( const std::filesystem::path& directory )
     json["next_sample_id"] = _next_sample_id;
     json["generation"] = _generation;
     json["segmentation"] = segmentation_filename;
+    json["history"] = _history;
 
     auto json_techniques = nlohmann::json::array();
     for( const auto& technique : _techniques )
@@ -1113,6 +1141,10 @@ std::unique_ptr<Project> Project::open( const std::filesystem::path& filepath, Q
         const auto canvas_height = canvas.at( "height" ).get<uint32_t>();
         project->_columns = canvas.value( "columns", 0u );
         project->_next_sample_id = json.value( "next_sample_id", 1u );
+        if( json.contains( "history" ) && json["history"].is_array() )
+        {
+            project->_history = json["history"];
+        }
         project->_generation = json.value( "generation", 0u );
 
         // Samples first: datasets take the canvas size from the layout

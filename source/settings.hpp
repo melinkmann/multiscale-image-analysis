@@ -2,6 +2,7 @@
 #include "json.hpp"
 
 #include <filesystem>
+#include <functional>
 #include <optional>
 #include <string>
 #include <vector>
@@ -40,6 +41,13 @@ public:
     static void save_method( const std::string& name, const nlohmann::json& method );
     static void remove_method( const std::string& name );
 
+    // A method holds the values used last of every dialog plus the alignment and display values
+    // that belong to a way of working (not folders). Applying one makes its values the values
+    // used last, so dialogs opened and projects opened afterwards use them.
+    static nlohmann::json current_method();
+    static bool is_method( const nlohmann::json& method );
+    static bool apply_method( const nlohmann::json& method );   // false if it is not a method
+
     // Single values outside of dialogs, for example the folder used last.
     static nlohmann::json value( const std::string& key, const nlohmann::json& fallback = {} );
     static void update_value( const std::string& key, const nlohmann::json& value );
@@ -64,4 +72,8 @@ public:
     // Fills in the values used last for `group` and stores the dialog's values when it is
     // accepted. Adds a small "Presets" button to the dialog's layout if `presets_button` is set.
     static void attach( QDialog& dialog, const std::string& group, bool presets_button = true );
+
+    // Called with the group and the values of every accepted attached dialog. The project window
+    // records them in the open project's history (plan Phase 5: provenance).
+    static inline std::function<void( const std::string& group, const nlohmann::json& values )> accepted;
 };

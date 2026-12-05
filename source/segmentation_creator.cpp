@@ -1,4 +1,5 @@
 #include "segmentation_creator.hpp"
+#include "settings.hpp"
 
 #include "database.hpp"
 #include "python.hpp"
@@ -562,6 +563,8 @@ except Exception as exception:
             this->reject();
         }
     } );
+
+    DialogSettings::attach( *this, "segmentation_creator" );
 }
 
 QSharedPointer<Segmentation> SegmentationCreator::segmentation() const noexcept
