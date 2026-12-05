@@ -315,7 +315,9 @@ void ProjectWindow::set_project( std::unique_ptr<Project> project )
 
     QObject::connect( _project.get(), &Project::databases_about_to_change, this, &ProjectWindow::clear_workspaces );
     QObject::connect( _project.get(), &Project::databases_changed, this, &ProjectWindow::create_workspaces );
-    QObject::connect( _project.get(), &Project::samples_changed, this, &ProjectWindow::refresh_samples );
+    // Queued: a tick in the sample list changes the samples, and the list must not be rebuilt
+    // while it is still handling that tick
+    QObject::connect( _project.get(), &Project::samples_changed, this, &ProjectWindow::refresh_samples, Qt::QueuedConnection );
     QObject::connect( _project.get(), &Project::modified_changed, this, &ProjectWindow::refresh_title );
 
     this->create_workspaces();

@@ -687,7 +687,7 @@ bool Project::apply( Change change )
                 obsolete_files.push_back( this->store_path( _techniques[static_cast<size_t>( plan.previous )].store_filename ) );
             }
             technique.store_filename = new_filenames[i];
-            technique.dataset = this->make_dataset( technique, std::move( *new_matrices[i] ) );
+            technique.dataset = this->make_dataset( technique, std::move( *new_matrices[i] ), change.canvas );    // the layout is updated below
         }
         else
         {
@@ -824,7 +824,7 @@ void Project::write_measurement( Matrix<float>& store, uint32_t canvas_width, co
     } );
 }
 
-QSharedPointer<TensorDataset<float>> Project::make_dataset( const Technique& technique, Matrix<float> matrix ) const
+QSharedPointer<TensorDataset<float>> Project::make_dataset( const Technique& technique, Matrix<float> matrix, vec2<uint32_t> canvas ) const
 {
     const auto channel_count = technique.channels.size();
 
@@ -852,7 +852,7 @@ QSharedPointer<TensorDataset<float>> Project::make_dataset( const Technique& tec
     }
 
     auto dataset = QSharedPointer<TensorDataset<float>>::create( std::move( matrix ), std::move( positions ) );
-    dataset->update_spatial_metadata( std::make_unique<Dataset::SpatialMetadata>( _sample_layout->canvas_width(), _sample_layout->canvas_height() ) );
+    dataset->update_spatial_metadata( std::make_unique<Dataset::SpatialMetadata>( canvas.x, canvas.y ) );
     dataset->update_channel_identifiers( std::move( identifiers ) );
     dataset->update_identifier( technique.name );
     return dataset;
@@ -970,6 +970,21 @@ QTransform Project::transform_from_json( const nlohmann::json& json )
 
 bool Project::save( const std::filesystem::path& directory )
 {
+    // If saving fails, the project keeps its previous folder (or stays unsaved)
+    struct RestoreDirectory
+    {
+        std::filesystem::path& directory;
+        const std::filesystem::path previous;
+        bool keep = false;
+        ~RestoreDirectory()
+        {
+            if( !keep )
+            {
+                directory = previous;
+            }
+        }
+    } restore_directory { _directory, _directory };
+
     if( !directory.empty() )
     {
         auto ignored = std::error_code {};
@@ -1101,6 +1116,7 @@ bool Project::save( const std::filesystem::path& directory )
 
     _modified = false;
     emit modified_changed( false );
+    restore_directory.keep = true;
     return true;
 }
 
@@ -1207,7 +1223,7 @@ std::unique_ptr<Project> Project::open( const std::filesystem::path& filepath, Q
                 return fail( QString { "The data of '%1' has %2 x %3 values, but the project expects %4 x %5." }
                     .arg( technique.name ).arg( matrix->dimensions()[0] ).arg( matrix->dimensions()[1] ).arg( element_count ).arg( technique.channels.size() ) );
             }
-            technique.dataset = project->make_dataset( technique, std::move( *matrix ) );
+            technique.dataset = project->make_dataset( technique, std::move( *matrix ), vec2<uint32_t> { project->_sample_layout->canvas_width(), project->_sample_layout->canvas_height() } );
             project->_techniques.push_back( std::move( technique ) );
         }
         if( project->_techniques.empty() || project->sample_count() == 0 )

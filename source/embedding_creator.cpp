@@ -633,7 +633,7 @@ EmbeddingCreator::EmbeddingCreator() : QDialog {}
             ) };
 
             using namespace py::literals;
-            const auto umap_random_state = umap_random_state_enabled->currentData().toBool() ? py::object { py::int_ { umap_random_state->value() } } : py::object { py::none {} };
+            const auto umap_seed = umap_random_state_enabled->currentData().toBool() ? py::object { py::int_ { umap_random_state->value() } } : py::object { py::none {} };
             auto settings = py::dict {
                 "algorithm"_a = algorithm->currentText().toStdString(),
                 "log_transform"_a = logtransform->currentData().toBool(),
@@ -648,7 +648,7 @@ EmbeddingCreator::EmbeddingCreator() : QDialog {}
                 "umap_minimum_distance"_a = umap_minimum_distance->value(),
                 "umap_metric"_a = umap_metric->currentText().toLower().toStdString(),
                 "umap_initialization"_a = umap_initialization->currentText().toLower().toStdString(),
-                "umap_random_state"_a = umap_random_state,
+                "umap_random_state"_a = umap_seed,
                 "umap_subsampling"_a = umap_subsampling->value(),
                 "umap_fit_maximum"_a = umap_fit_maximum->value(),
 

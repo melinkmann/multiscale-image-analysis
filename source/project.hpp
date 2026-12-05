@@ -170,7 +170,7 @@ private:
     bool apply( Change change );
     void plan_measurement( Change& change, NewMeasurement& data ) const;
 
-    QSharedPointer<TensorDataset<float>> make_dataset( const Technique& technique, Matrix<float> matrix ) const;
+    QSharedPointer<TensorDataset<float>> make_dataset( const Technique& technique, Matrix<float> matrix, vec2<uint32_t> canvas ) const;
     void create_databases();
     void destroy_databases();
 
