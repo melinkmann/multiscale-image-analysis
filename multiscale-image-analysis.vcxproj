@@ -146,6 +146,7 @@
     <ClCompile Include="source\settings.cpp" />
     <ClCompile Include="source\segment_statistics.cpp" />
     <ClCompile Include="source\element_grouping.cpp" />
+    <ClCompile Include="source\embedding_pipeline.cpp" />
   </ItemGroup>
   <ItemGroup>
     <QtMoc Include="source\feature.hpp" />
@@ -189,6 +190,7 @@
     <ClInclude Include="source\data_store.hpp" />
     <ClInclude Include="source\settings.hpp" />
     <ClInclude Include="source\grouped_statistics.hpp" />
+    <ClInclude Include="source\embedding_pipeline.hpp" />
     <QtMoc Include="source\utility.hpp" />
     <QtMoc Include="source\channel_alignment_dialog.hpp" />
     <QtMoc Include="source\project.hpp" />

@@ -455,6 +455,12 @@ try:
         if leiden_model is None:
             raise ValueError( "Leiden algorithm requires a UMAP embedding [error: 0x1]" )
 
+        # Embeddings made since multi-sample support keep their model in a dict (mia_embedding.py)
+        if isinstance( leiden_model, dict ) and leiden_model.get( "format" ) == "mia-embedding-pipeline":
+            if leiden_model.get( "umap_model" ) is None:
+                raise ValueError( "Leiden algorithm requires a UMAP embedding [error: 0x3]" )
+            leiden_model = ( leiden_model["umap_model"], np.asarray( leiden_model["umap_fit_elements"] ) )
+
         if not isinstance( leiden_model, tuple ):
             raise ValueError( "Leiden algorithm requires a UMAP embedding [error: 0x2]" )
 

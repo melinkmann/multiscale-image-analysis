@@ -217,6 +217,23 @@ Array<double> ElementFilterFeature::compute_values() const
     return values;
 }
 
+// ----- ValuesFeature ----- //
+
+ValuesFeature::ValuesFeature( Array<double> values, const QString& identifier ) : Feature {}, _source { std::move( values ) }
+{
+    this->update_identifier( identifier );
+}
+
+uint32_t ValuesFeature::element_count() const noexcept
+{
+    return static_cast<uint32_t>( _source.size() );
+}
+
+Array<double> ValuesFeature::compute_values() const
+{
+    return _source;
+}
+
 // ----- DatasetChannelsFeature ----- //
 
 DatasetChannelsFeature::DatasetChannelsFeature( QSharedPointer<const Dataset> dataset, Range<uint32_t> channel_range, Reduction reduction, BaselineCorrection baseline_correction )

@@ -232,6 +232,23 @@ Not done in Phase 3: a separate colour or line style choice per plot (the groupi
 
 Done when: projecting B into its own embedding reproduces B's coordinates (exactly for PCA, closely for UMAP), and test sample A lands on B's matching clusters with the expected fractions.
 
+**Result:** written, not yet compiled or run with Qt. The computation is Python and is tested: `resources/python/mia_embedding.py` with `prototypes/tests/test_mia_embedding.py` (20 tests; UMAP and t-SNE are replaced by stand-ins because umap-learn is not installed here).
+
+- `mia_embedding.py` replaces the Python code that was embedded in `embedding_creator.cpp`. It reads the selected channels and features in batches straight from the memory-mapped stores, leaves out pixels with a missing value, and keeps everything needed to place new pixels in a plain dict (log transform, normalization statistics, group weights, principal components, UMAP model, centre and scale, settings, provenance). Without samples it gives the same PCA result as the old code (tested against a NumPy copy of it).
+- PCA is exact, from a covariance matrix accumulated in batches. UMAP is fitted on at most "Fit on at Most" pixels (default 200,000; 0 for no limit) and places the rest with `transform`. t-SNE trains only and can't project.
+- Normalization scope "Training Pixels" uses the statistics of the training pixels for everyone; "Each Sample Separately" gives every sample its own statistics (from its training pixels, or from its projected pixels if it has none).
+- If a projected sample lacks values for a channel the model uses, MIA names the sample and the channels and stops. If a technique, channel or feature of a stored model is not open, MIA lists what is missing.
+- Embedding creator: "Train on" and "Project" sample lists, "Pixels" (all, or the training filter) and "Statistics", shown with several samples only. The embedding is kept in memory (no more re-reading the file it just wrote).
+- New `.mia` format ("Embedding2", version 1): indices, coordinates, a layer per point (training or projected), the settings as JSON and optionally the model. Old `.mia` and `.csv` files still load; CSV export adds a `layer` column.
+- Embedding viewer: training points first, projected points drawn on top. Colour by segment, false-colouring or sample (with a legend); "Projected Points" menu to hide either layer, grey out the training points and set the projected point size. Hidden samples' points are not drawn; hover and lasso work on the drawn points only.
+- Embedding menu: Export, Settings (shows the recorded settings), Project Samples (places more samples into the current embedding, leaving out pixels already in it), Transfer Segments to Projected Pixels, Out-of-Distribution Score.
+- Label transfer: the most common segment of the k nearest training pixels (in the principal components plus the residual term), not the Propagate code. Unassigned training pixels count as a label of their own. Applies to unassigned or all projected pixels of visible samples, or to none; reports the fractions per sample (CSV in the details) and adds the feature "Segment Transfer Agreement".
+- Out-of-distribution score: mean distance to the k nearest training pixels divided by the typical such distance among training pixels (about 1 = like the training data). Added as a feature; the report gives each sample's share above the 99th percentile of the training pixels.
+- Leiden segmentation (`segmentation_creator.cpp`) accepts the new model.
+- Fixed on the way: false-colouring mode uploaded stale segment numbers, so a lasso could undo segment changes made elsewhere; t-SNE ignored its random state; Min-Max normalization divided by zero for constant channels.
+
+Not done in Phase 4: a point size for training points separate from the existing one; t-SNE is not limited in size; the Python stand-ins don't prove that real UMAP's `transform` reproduces its fitted points closely enough (to check with umap-learn installed).
+
 ### Phase 5: methods
 
 Bundle settings into methods (4.5), apply a method to a new project, and record provenance in saved results.

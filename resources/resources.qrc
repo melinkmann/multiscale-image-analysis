@@ -11,5 +11,6 @@
         <file>question.svg</file>
         <file>merge.svg</file>
         <file>fileopen.svg</file>
+        <file>python/mia_embedding.py</file>
     </qresource>
 </RCC>

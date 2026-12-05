@@ -110,3 +110,46 @@ py -m mia_multisample.check_exports <project folder> --technique LA-ICP-MS --cha
 
       Every line says "ok". (Quartiles are not compared: MIA and NumPy define them slightly
       differently.)
+
+## Phase 4: projection
+
+With samples A, B, C (LA-ICP-MS and XRF). Draw B's segments Matrix, Inclusion and Vessel by
+hand or lasso in B's image; A additionally has "Foreign" pixels that B lacks, and C has 1.5× the
+LA-ICP-MS signal (see `ground_truth.json`). The computation itself is tested without Qt:
+
+```powershell
+cd prototypes
+py -m unittest discover -s tests
+```
+
+- [ ] Embedding > Create: "Train on", "Project", "Pixels" and "Statistics" appear only with
+      several samples. Train on B, project A and C, PCA, Z-score, Statistics "Training Pixels",
+      export the model. B's points are drawn first, A's and C's on top.
+- [ ] Coloring > Sample: points in the sample colours, legend top left. Hide C in the sample list:
+      its points disappear (and come back).
+- [ ] Projected Points menu: hide training, hide projected, grey out training, projected point
+      size. Screenshot (clipboard and file) shows the same layers.
+- [ ] Hover a projected point: the pixel is highlighted in A's image. Lasso around a cluster that
+      contains A's points: A's pixels join the segment.
+- [ ] A's Matrix, Inclusion and Vessel pixels land on B's matching clusters; A's Foreign pixels lie
+      apart or on top of something unrelated.
+- [ ] Embedding > Settings shows the settings and the training and projection records.
+- [ ] Embedding > Transfer Segments (Unassigned Projected Pixels): the fractions per sample roughly
+      match the true class shares of A and C; A's and C's unassigned pixels get B's segments; the
+      feature "Segment Transfer Agreement" appears. "None (Fractions Only)" changes no segments.
+- [ ] Embedding > Out-of-Distribution Score: the feature appears; in A's image the Foreign pixels
+      stand out. With Statistics "Training Pixels" C is mostly above 1 (about 1.3), with "Each
+      Sample Separately" about 1.
+- [ ] Create again with only B, then Project Samples > A: the same picture as training and
+      projecting in one go. Pixels already in the embedding are left out.
+- [ ] Export the embedding as `.mia` with the model, import it again: Project Samples is still
+      available. As `.csv`: the file has a `layer` column; after import Project Samples is greyed
+      out.
+- [ ] An embedding saved by the original MIA loads; Project Samples is greyed out with a tooltip.
+- [ ] UMAP with "Fit on at Most" 5,000: Embedding > Settings shows `"fit_pixels": 5000` under
+      "training"; Leiden segmentation on that embedding still works.
+- [ ] t-SNE with samples to project: MIA refuses with a message.
+- [ ] A projected sample without values for a selected channel (for example an XRF channel only
+      B has): MIA names the sample and the channels and creates nothing.
+- [ ] Two techniques at once with weights: the "Modality Contributions" dialog shows one row per
+      technique and selection type; a total weight of 0 is refused.

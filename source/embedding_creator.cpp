@@ -1,12 +1,19 @@
 #include "embedding_creator.hpp"
 
 #include "database.hpp"
+#include "embedding.hpp"
+#include "embedding_pipeline.hpp"
+#include "feature.hpp"
 #include "python.hpp"
+#include "sample_layout.hpp"
 #include "segment_selector.hpp"
+
+#include <cstring>
 
 #include <qcombobox.h>
 #include <qfiledialog.h>
 #include <qformlayout.h>
+#include <qgridlayout.h>
 #include <qlabel.h>
 #include <qlayout.h>
 #include <qlistwidget.h>
@@ -57,6 +64,39 @@ EmbeddingCreator::EmbeddingCreator() : QDialog {}
     auto normalization_per_channel = new QComboBox {};
     normalization_per_channel->addItem( "Disabled", false );
     normalization_per_channel->addItem( "Enabled", true );
+
+    // Several samples (plan Phase 4): which samples the embedding is trained on, which are placed
+    // into it afterwards, and whose statistics normalise each sample
+    const auto sample_layout = EmbeddingCreator::database_registry->front()->sample_layout();
+    const auto has_samples = sample_layout && sample_layout->sample_count() > 1 && sample_layout->element_count() == segmentation->element_count();
+
+    const auto make_sample_list = [&sample_layout] ( bool check_visible )
+    {
+        auto list = new QListWidget {};
+        list->setSelectionMode( QAbstractItemView::NoSelection );
+        list->setMaximumHeight( 90 );
+        for( const auto& sample : sample_layout ? sample_layout->samples() : std::vector<SampleLayout::Sample> {} )
+        {
+            auto item = new QListWidgetItem { sample.visible ? sample.name : sample.name + " (hidden)" };
+            item->setFlags( item->flags() | Qt::ItemIsUserCheckable );
+            item->setCheckState( check_visible && sample.visible ? Qt::Checked : Qt::Unchecked );
+            list->addItem( item );
+        }
+        return list;
+    };
+    auto training_samples = make_sample_list( true );
+    auto projection_samples = make_sample_list( false );
+    projection_samples->setToolTip( "Samples placed into the embedding without changing it. A sample also trained on contributes its other pixels." );
+
+    auto projected_pixels = new QComboBox {};
+    projected_pixels->addItem( "All Pixels", false );
+    projected_pixels->addItem( "Same Filter as Training", true );
+    projected_pixels->setToolTip( "Which pixels of the projected samples are placed into the embedding" );
+
+    auto statistics_scope = new QComboBox {};
+    statistics_scope->addItem( "Training Pixels", "training" );
+    statistics_scope->addItem( "Each Sample Separately", "per_sample" );
+    statistics_scope->setToolTip( "Normalization statistics: from the training pixels for all samples, or from each sample's own pixels (removes intensity differences between samples)" );
 
     auto filepath_label = new QLabel {};
     filepath_label->setSizePolicy( QSizePolicy::Expanding, QSizePolicy::Fixed );
@@ -134,6 +174,13 @@ EmbeddingCreator::EmbeddingCreator() : QDialog {}
     umap_subsampling->setSingleStep( 0.01 );
     umap_subsampling->setValue( 1.0 );
 
+    auto umap_fit_maximum = new QSpinBox {};
+    umap_fit_maximum->setRange( 0, std::numeric_limits<int>::max() );
+    umap_fit_maximum->setSingleStep( 50'000 );
+    umap_fit_maximum->setValue( 200'000 );
+    umap_fit_maximum->setSpecialValueText( "No Limit" );
+    umap_fit_maximum->setToolTip( "UMAP is fitted on at most this many pixels (a random subset); the others are placed into the fitted embedding" );
+
     //auto umap_batchsize = new QSpinBox {};
     //umap_batchsize->setRange( 1, static_cast<int>( segmentation->element_count() ) );
     //umap_batchsize->setValue( 100'000 );
@@ -149,6 +196,7 @@ EmbeddingCreator::EmbeddingCreator() : QDialog {}
     umap_layout->addRow( "Random State", umap_random_state_enabled );
     umap_layout->addRow( "", umap_random_state );
     umap_layout->addRow( "Subsampling", umap_subsampling );
+    umap_layout->addRow( "Fit on at Most", umap_fit_maximum );
     //umap_layout->addRow( "Batchsize", umap_batchsize );
 
     QObject::connect( umap_random_state_enabled, &QComboBox::currentIndexChanged, [umap_random_state_enabled, umap_random_state]
@@ -183,6 +231,9 @@ EmbeddingCreator::EmbeddingCreator() : QDialog {}
 
     auto layout = new QFormLayout { this };
     layout->addRow( "Filter", segment_selector );
+    layout->addRow( "Train on", training_samples );
+    layout->addRow( "Project", projection_samples );
+    layout->addRow( "    Pixels", projected_pixels );
 
     struct DatasetWidgets
     {
@@ -352,6 +403,13 @@ EmbeddingCreator::EmbeddingCreator() : QDialog {}
     layout->addRow( "    Negative Values", logtransform_negative_values );
     layout->addRow( "Normalization", normalization );
     layout->addRow( "    per Channel", normalization_per_channel );
+    layout->addRow( "    Statistics", statistics_scope );
+
+    // The sample rows only mean something with several samples
+    for( const auto widget : std::initializer_list<QWidget*> { training_samples, projection_samples, projected_pixels, statistics_scope } )
+    {
+        layout->setRowVisible( widget, has_samples );
+    }
     layout->addRow( "Filepath", filepath_layout );
     layout->addRow( "Export Model", export_model );
     layout->addRow( "Algorithm", algorithm );
@@ -373,214 +431,116 @@ EmbeddingCreator::EmbeddingCreator() : QDialog {}
     {
         if( filepath_label->text().isEmpty() )
         {
-            QMessageBox::warning( nullptr, "Create Embedding...", "Please select a valid filepath" );
+            QMessageBox::warning( this, "Create Embedding...", "Please select a valid filepath" );
             return;
         }
 
         const auto filepath = std::filesystem::path { filepath_label->text().toStdWString() };
         const auto extension = filepath.extension();
+        if( extension != ".csv" && extension != ".mia" )
+        {
+            QMessageBox::warning( this, "Create Embedding...", "Please choose a .mia or .csv file." );
+            return;
+        }
         if( extension == ".csv" && export_model->currentText() == "Yes" )
         {
-            QMessageBox::warning( nullptr, "Create Embedding...", "Exporting the model is not supported for CSV format. Please select MIA format or disable model export." );
+            QMessageBox::warning( this, "Create Embedding...", "Exporting the model is not supported for CSV format. Please select MIA format or disable model export." );
             return;
         }
 
-        auto interpreter = py::interpreter {};
-
-        // Segmentation
-        const auto segmentation_memoryview = py::memoryview::from_buffer(
-            segmentation->segment_numbers().data(),
-            { segmentation->element_count() },
-            { sizeof( uint32_t ) }
-        );
-
-        const auto selected_segment = segment_selector->selected_segment();
-        const auto segment_number   = selected_segment ? static_cast<int32_t>( selected_segment->number() ) : -1;
-
-        // Datasets
-        auto datasets_memoryviews           = std::vector<py::object> {};
-        auto datasets_channels_indices      = std::vector<std::vector<uint32_t>> {};
-        auto datasets_features_memoryviews  = std::vector<std::vector<py::memoryview>> {};
-        auto datasets_channels_weights      = std::vector<double> {};
-        auto datasets_features_weights      = std::vector<double> {};
-        auto modality_count                 = 0;
-
+        // Input blocks: the selected channels and features of each technique
+        auto blocks = std::vector<embedding_pipeline::Block> {};
+        auto block_labels = std::vector<QString> {};
         for( size_t database_index = 0; database_index < EmbeddingCreator::database_registry->size(); ++database_index )
         {
-            const auto& database    = EmbeddingCreator::database_registry->at( database_index );
-            const auto dataset      = database->dataset();
-            const auto features     = database->features();
+            const auto& database = EmbeddingCreator::database_registry->at( database_index );
+            const auto& widgets = dataset_widgets[database_index];
+            const auto features = database->features();
 
-            const auto& widgets         = dataset_widgets[database_index];
-            const auto channels_list    = widgets.channels_list;
-            const auto features_list    = widgets.features_list;
-
-            auto dataset_memoryview = std::optional<py::memoryview> {};
-            dataset->visit( [&dataset_memoryview] ( const auto& dataset )
+            auto channels = std::vector<uint32_t> {};
+            for( int row = 0; row < widgets.channels_list->count(); ++row )
             {
-                using value_type = std::remove_cvref_t<decltype( dataset )>::value_type;
-                dataset_memoryview = py::memoryview::from_buffer(
-                    dataset.intensities().data(),
-                    { dataset.element_count(), dataset.channel_count() },
-                    { dataset.channel_count() * sizeof( value_type ), sizeof( value_type ) }
-                );
-            } );
-            if( !channels_list->selectedItems().isEmpty() && !dataset_memoryview.has_value() )
+                if( widgets.channels_list->item( row )->isSelected() )
+                {
+                    channels.push_back( static_cast<uint32_t>( row ) );
+                }
+            }
+            auto feature_list = std::vector<QSharedPointer<const Feature>> {};
+            for( int row = 0; row < widgets.features_list->count(); ++row )
             {
-                Console::error( std::format( "Cannot create an embedding for dataset {}: '{}'", database_index, dataset->identifier().toStdString() ) );
-                QMessageBox::critical( nullptr, "Create Embedding...", "Cannot create an embedding for this dataset" );
-                this->reject();
-                return;
+                if( widgets.features_list->item( row )->isSelected() )
+                {
+                    feature_list.push_back( features->object( row ) );
+                }
             }
 
-            auto channels_indices = std::vector<uint32_t> {};
-            for( const auto item : channels_list->selectedItems() )
-                channels_indices.push_back( channels_list->row( item ) );
-
-            auto features_memoryviews = std::vector<py::memoryview> {};
-            for( const auto item : features_list->selectedItems() )
+            const auto label = dataset_selector->itemText( static_cast<int>( database_index ) );
+            if( !channels.empty() )
             {
-                const auto feature_index = features_list->row( item );
-                const auto feature = features->object( feature_index );
-                features_memoryviews.push_back( py::memoryview::from_buffer(
-                    feature->values().data(),
-                    { feature->element_count() },
-                    { sizeof( double ) }
-                ) );
+                blocks.push_back( embedding_pipeline::Block { database.get(), false, 100.0, std::move( channels ), {} } );
+                block_labels.push_back( label + " (channels)" );
             }
-
-            if( channels_indices.size() != 0 )
+            if( !feature_list.empty() )
             {
-                ++modality_count;
+                blocks.push_back( embedding_pipeline::Block { database.get(), true, 100.0, {}, std::move( feature_list ) } );
+                block_labels.push_back( label + " (features)" );
             }
-            if( features_memoryviews.size() != 0 )
-            {
-                ++modality_count;
-            }
-
-            datasets_channels_weights.push_back( channels_indices.empty()? 0.0 : 100.0 );
-            datasets_features_weights.push_back( features_memoryviews.empty()? 0.0 : 100.0 );
-
-            datasets_memoryviews.push_back( dataset_memoryview.value_or( py::none {} ) );
-            datasets_channels_indices.push_back( std::move( channels_indices ) );
-            datasets_features_memoryviews.push_back( features_memoryviews );
         }
 
-        if( modality_count == 0 )
+        if( blocks.empty() )
         {
-            QMessageBox::warning( nullptr, "Create Embedding...", "Please select at least one channel or feature from at least one dataset." );
+            QMessageBox::warning( this, "Create Embedding...", "Please select at least one channel or feature from at least one dataset." );
             return;
         }
-        else if( modality_count > 1 && normalization->currentText() != "None" )
+
+        // Weights of several blocks, as percentages of the whole
+        if( blocks.size() > 1 && normalization->currentText() != "None" )
         {
-            struct WeightMetadata
-            {
-                enum class Modality
-                {
-                    eChannels,
-                    eFeatures
-                };
+            auto weight_spinboxes = std::vector<QSpinBox*> {};
+            auto percentage_labels = std::vector<QLabel*> {};
 
-                size_t dataset_index;
-                Modality modality;
-                QSpinBox* weight_spinbox;
-                QLabel* percentage_label;
-            };
-            auto weights_metadata = std::vector<WeightMetadata> {};
-
-            const auto update_percentages = [&weights_metadata]
+            const auto update_percentages = [&weight_spinboxes, &percentage_labels]
             {
                 auto weight_total = 0;
-                for( const auto& metadata : weights_metadata )
+                for( const auto spinbox : weight_spinboxes )
                 {
-                    weight_total += metadata.weight_spinbox->value();
+                    weight_total += spinbox->value();
                 }
-                for( auto& metadata : weights_metadata )
+                for( size_t i = 0; i < weight_spinboxes.size(); ++i )
                 {
-                    const auto weight = metadata.weight_spinbox->value();
-                    const auto percentage = weight_total == 0 ? 0.0 : static_cast<double>( weight ) / static_cast<double>( weight_total ) * 100.0;
-                    metadata.percentage_label->setText( QString::fromStdString( std::format( "{:.1f} %", percentage ) ) );
+                    const auto percentage = weight_total == 0 ? 0.0 : static_cast<double>( weight_spinboxes[i]->value() ) / weight_total * 100.0;
+                    percentage_labels[i]->setText( QString::fromStdString( std::format( "{:.1f} %", percentage ) ) );
                 }
             };
 
-            auto column_labels = new QVBoxLayout {};
-            column_labels->setContentsMargins( 0, 0, 0, 0 );
-            column_labels->setSpacing( 5 );
-
-            auto column_weights = new QVBoxLayout {};
-            column_weights->setContentsMargins( 0, 0, 0, 0 );
-            column_weights->setSpacing( 5 );
-
-            auto column_percentages = new QVBoxLayout {};
-            column_percentages->setContentsMargins( 0, 0, 0, 0 );
-            column_percentages->setSpacing( 5 );
-
-            for( size_t database_index = 0; database_index < EmbeddingCreator::database_registry->size(); ++database_index )
+            auto grid = new QGridLayout {};
+            grid->setContentsMargins( 0, 0, 0, 0 );
+            grid->setHorizontalSpacing( 10 );
+            grid->setVerticalSpacing( 5 );
+            for( size_t i = 0; i < blocks.size(); ++i )
             {
-                const auto& channels_indices        = datasets_channels_indices[database_index];
-                const auto& features_memoryviews    = datasets_features_memoryviews[database_index];
-
-                const auto options = std::vector<std::pair<WeightMetadata::Modality, size_t>> {
-                    { WeightMetadata::Modality::eChannels, channels_indices.size() },
-                    { WeightMetadata::Modality::eFeatures, features_memoryviews.size() }
-                };
-
-                for( const auto& [modality, count] : options )
-                {
-                    auto label_string = dataset_selector->itemText( static_cast<int>( database_index ) );
-                    switch( modality )
-                    {
-                    case WeightMetadata::Modality::eChannels: label_string += " (channels)"; break;
-                    case WeightMetadata::Modality::eFeatures: label_string += " (features)"; break;
-                    }
-                    auto label = new QLabel { label_string };
-
-                    auto weight = new QSpinBox {};
-                    weight->setRange( 0, 1000 );
-                    weight->setValue( count == 0? 0 : 100 );
-                    weight->setEnabled( count != 0 );
-
-                    auto percentage = new QLabel {};
-
-                    auto row = new QHBoxLayout {};
-                    row->setContentsMargins( 0, 0, 0, 0 );
-                    row->setSpacing( 5 );
-                    row->addWidget( label, 1 );
-                    row->addWidget( weight );
-                    row->addWidget( percentage );
-
-                    column_labels->addWidget( label );
-                    column_weights->addWidget( weight );
-                    column_percentages->addWidget( percentage );
-
-                    weights_metadata.push_back( { database_index, modality, weight, percentage } );
-
-                    QObject::connect( weight, &QSpinBox::valueChanged, update_percentages );
-                }
+                auto weight = new QSpinBox {};
+                weight->setRange( 0, 1000 );
+                weight->setValue( 100 );
+                auto percentage = new QLabel {};
+                grid->addWidget( new QLabel { block_labels[i] }, static_cast<int>( i ), 0 );
+                grid->addWidget( weight, static_cast<int>( i ), 1 );
+                grid->addWidget( percentage, static_cast<int>( i ), 2 );
+                weight_spinboxes.push_back( weight );
+                percentage_labels.push_back( percentage );
+                QObject::connect( weight, &QSpinBox::valueChanged, update_percentages );
             }
-
             update_percentages();
 
-            auto columns = new QHBoxLayout {};
-            columns->setContentsMargins( 0, 0, 0, 0 );
-            columns->setSpacing( 10 );
-            columns->addLayout( column_labels );
-            columns->addLayout( column_weights );
-            columns->addLayout( column_percentages );
-
             auto button_confirm = new QPushButton { "Confirm" };
-
-            auto dialog = QDialog {};
+            auto dialog = QDialog { this };
             dialog.setWindowTitle( "Modality Contributions" );
-
-            auto layout = new QVBoxLayout { &dialog };
-            layout->setContentsMargins( 10, 10, 10, 10 );
-            layout->setSpacing( 20 );
-
-            layout->addLayout( columns );
-            layout->addStretch( 1 );
-            layout->addWidget( button_confirm );
-
+            auto dialog_layout = new QVBoxLayout { &dialog };
+            dialog_layout->setContentsMargins( 10, 10, 10, 10 );
+            dialog_layout->setSpacing( 20 );
+            dialog_layout->addLayout( grid );
+            dialog_layout->addStretch( 1 );
+            dialog_layout->addWidget( button_confirm );
             QObject::connect( button_confirm, &QPushButton::clicked, &dialog, &QDialog::accept );
 
             if( dialog.exec() == QDialog::Rejected )
@@ -588,386 +548,161 @@ EmbeddingCreator::EmbeddingCreator() : QDialog {}
                 return;
             }
 
-            for( size_t metadata_index = 0; metadata_index < weights_metadata.size(); ++metadata_index )
+            auto weight_total = 0;
+            for( size_t i = 0; i < blocks.size(); ++i )
             {
-                const auto& metadata        = weights_metadata[metadata_index];
-                const auto weight           = metadata.weight_spinbox->value();
-                const auto dataset_index    = metadata.dataset_index;
-
-                switch( metadata.modality )
-                {
-                case WeightMetadata::Modality::eChannels: datasets_channels_weights[dataset_index] = weight; break;
-                case WeightMetadata::Modality::eFeatures: datasets_features_weights[dataset_index] = weight; break;
-                }
+                blocks[i].weight = weight_spinboxes[i]->value();
+                weight_total += weight_spinboxes[i]->value();
+            }
+            if( weight_total == 0 )
+            {
+                QMessageBox::warning( this, "Create Embedding...", "At least one weight must be above zero." );
+                return;
             }
         }
 
-        using namespace py::literals;
-        auto locals = py::dict {
-            "segmentation"_a = segmentation_memoryview,
-            "segment_number"_a = segment_number,
+        // Samples
+        const auto checked_samples = [] ( QListWidget* list )
+        {
+            auto samples = std::vector<uint32_t> {};
+            for( int row = 0; list && row < list->count(); ++row )
+            {
+                if( list->item( row )->checkState() == Qt::Checked )
+                {
+                    samples.push_back( static_cast<uint32_t>( row ) );
+                }
+            }
+            return samples;
+        };
+        const auto training = has_samples ? checked_samples( training_samples ) : std::vector<uint32_t> {};
+        const auto projection = has_samples ? checked_samples( projection_samples ) : std::vector<uint32_t> {};
+        if( has_samples && training.empty() )
+        {
+            QMessageBox::warning( this, "Create Embedding...", "Please choose at least one sample to train on." );
+            return;
+        }
+        if( algorithm->currentText() == "t-SNE" && !projection.empty() )
+        {
+            QMessageBox::warning( this, "Create Embedding...", "t-SNE cannot place new pixels into an embedding. Use PCA or UMAP to project samples." );
+            return;
+        }
 
-            "datasets"_a = datasets_memoryviews,
-            "datasets_channels"_a = datasets_channels_indices,
-            "datasets_features"_a = datasets_features_memoryviews,
-            "datasets_channels_weights"_a = datasets_channels_weights,
-            "datasets_features_weights"_a = datasets_features_weights,
-
-            "logtransform"_a = logtransform->currentData().toBool(),
-            "logtransform_negative_values"_a = logtransform_negative_values->currentText().toStdString(),
-            "normalization"_a = normalization->currentText().toStdString(),
-            "normalization_per_channel"_a = normalization_per_channel->currentData().toBool(),
-            "filepath"_a = filepath_label->text().toStdString(),
-            "algorithm"_a = algorithm->currentText().toStdString(),
-
-            "pca_random_state"_a = pca_random_state->value(),
-
-            "umap_preprocessing"_a = umap_preprocessing->currentData().toInt(),
-            "umap_neighbors"_a = static_cast<int>( umap_neighbors->value() ),
-            "umap_minimum_distance"_a = umap_minimum_distance->value(),
-            "umap_metric"_a = umap_metric->currentText().toLower().toStdString(),
-            "umap_initialization"_a = umap_initialization->currentText().toLower().toStdString(),
-            "umap_random_state_enabled"_a = umap_random_state_enabled->currentData().toBool(),
-            "umap_random_state"_a = umap_random_state->value(),
-            "umap_subsampling"_a = umap_subsampling->value(),
-            //"umap_batchsize"_a = umap_batchsize->value(),
-
-            "tsne_perplexity"_a = tsne_perplexity->value(),
-            "tsne_random_state"_a = tsne_random_state->value(),
-
-            "error"_a = std::string {},
-            "model"_a = py::none {}
+        const auto sample_names = [&sample_layout] ( const std::vector<uint32_t>& samples )
+        {
+            auto names = py::list {};
+            for( const auto sample_index : samples )
+            {
+                names.append( sample_layout->sample( sample_index ).name.toStdString() );
+            }
+            return names;
         };
 
+        auto interpreter = py::interpreter {};
+        auto embedding = QSharedPointer<Embedding> {};
+        auto summary = QString {};
         try
         {
-            py::exec( R"(
-try:
-    import numpy as np
+            auto module = embedding_pipeline::module();
 
-    segmentation        = np.asarray( segmentation, copy=False )
-    print( f"[Embedding] Segmentation: ({segmentation.shape}, {segmentation.dtype}), segment number: {segment_number} " )
+            auto error = QString {};
+            const auto inputs = embedding_pipeline::inputs( blocks, error );
+            if( !inputs )
+            {
+                QMessageBox::critical( this, "Create Embedding...", error );
+                return;
+            }
+            const auto sample_arguments = has_samples ? embedding_pipeline::sample_arguments( sample_layout.get(), segmentation->element_count() ) : py::dict {};
+            const auto element_samples = sample_arguments.contains( "element_samples" ) ? py::object { sample_arguments["element_samples"] } : py::object { py::none {} };
 
-    datapoint_indices   = ( np.argwhere( segmentation == segment_number ) if segment_number >= 0 else np.arange( segmentation.shape[0] ) ).astype( np.uint32 ).flatten()
-    datapoint_count     = datapoint_indices.shape[0]    
-    print( f"[Embedding] Datapoint indices: ({datapoint_indices.shape}, {datapoint_indices.dtype}) " )
+            const auto segmentation_memoryview = py::memoryview::from_buffer(
+                segmentation->segment_numbers().data(),
+                { segmentation->element_count() },
+                { sizeof( uint32_t ) }
+            );
+            const auto selected_segment = segment_selector->selected_segment();
+            const auto segment_number = selected_segment ? static_cast<int32_t>( selected_segment->number() ) : -1;
 
-    if datapoint_count == 0:
-        raise ValueError( "Datapoint count cannot be zero" )
+            const auto select_rows = py::object { module.attr( "select_rows" ) };
+            const auto training_rows = select_rows(
+                segmentation->element_count(), segmentation_memoryview, segment_number, element_samples,
+                has_samples ? py::object { py::cast( training ) } : py::object { py::none {} }
+            );
+            const auto projection_rows = projection.empty() ? py::object { py::none {} } : py::object { select_rows(
+                segmentation->element_count(), segmentation_memoryview, projected_pixels->currentData().toBool() ? segment_number : -1, element_samples, py::cast( projection )
+            ) };
 
-    # Normalize weights
-    dataset_channels_weights = np.array( datasets_channels_weights, dtype=np.float64 )
-    dataset_features_weights = np.array( datasets_features_weights, dtype=np.float64 )
+            using namespace py::literals;
+            const auto umap_random_state = umap_random_state_enabled->currentData().toBool() ? py::object { py::int_ { umap_random_state->value() } } : py::object { py::none {} };
+            auto settings = py::dict {
+                "algorithm"_a = algorithm->currentText().toStdString(),
+                "log_transform"_a = logtransform->currentData().toBool(),
+                "normalization"_a = normalization->currentText().toStdString(),
+                "per_channel"_a = normalization_per_channel->currentData().toBool(),
+                "scope"_a = has_samples ? statistics_scope->currentData().toString().toStdString() : std::string { "training" },
 
-    modality_count  = np.count_nonzero( dataset_channels_weights ) + np.count_nonzero( dataset_features_weights )
-    weights_total   = np.sum( datasets_channels_weights ) + np.sum( datasets_features_weights )
-    print( f"[Embedding] Modality count: {modality_count}, weights total: {weights_total:.4f}" )
+                "pca_random_state"_a = pca_random_state->value(),
 
-    if modality_count == 0:
-        raise ValueError( "Modality count cannot be zero" )
+                "umap_preprocessing"_a = umap_preprocessing->currentData().toInt(),
+                "umap_neighbors"_a = static_cast<int>( umap_neighbors->value() ),
+                "umap_minimum_distance"_a = umap_minimum_distance->value(),
+                "umap_metric"_a = umap_metric->currentText().toLower().toStdString(),
+                "umap_initialization"_a = umap_initialization->currentText().toLower().toStdString(),
+                "umap_random_state"_a = umap_random_state,
+                "umap_subsampling"_a = umap_subsampling->value(),
+                "umap_fit_maximum"_a = umap_fit_maximum->value(),
 
-    dataset_channels_weights = dataset_channels_weights / weights_total
-    dataset_features_weights = dataset_features_weights / weights_total
+                "tsne_perplexity"_a = tsne_perplexity->value(),
+                "tsne_random_state"_a = tsne_random_state->value(),
 
-    channel_count_total     = 0
-    feature_count_total     = 0
-    dataset_count_total     = 0
+                // Provenance only
+                "training_filter"_a = selected_segment ? selected_segment->identifier().toStdString() : std::string { "None" },
+                "training_samples"_a = sample_names( training ),
+                "projected_samples"_a = sample_names( projection ),
+                "projected_pixels"_a = projected_pixels->currentText().toStdString(),
+                "mia_version"_a = std::string { config::application_version_string }
+            };
 
-    for dataset_index in range( len( datasets ) ):
-        if datasets[dataset_index] is not None:
-            dataset                 = np.asarray( datasets[dataset_index], copy=False )
-            datasets[dataset_index] = dataset
-        
-        channels                            = np.asarray( datasets_channels[dataset_index], copy=True )
-        datasets_channels[dataset_index]    = channels
-        channel_count_total                 = channel_count_total + channels.size
+            const auto result = module.attr( "create" )( inputs.value(), settings, training_rows, projection_rows, **sample_arguments );
 
-        features = datasets_features[dataset_index]
-        for feature_index in range( len( features ) ):
-            features[feature_index] = np.asarray( features[feature_index], copy=False )
-        feature_count_total = feature_count_total + len( features )
+            const auto indices_array = result["indices"].cast<py::array_t<uint32_t, py::array::c_style | py::array::forcecast>>();
+            const auto coordinates_array = result["coordinates"].cast<py::array_t<float, py::array::c_style | py::array::forcecast>>();
+            const auto layers_array = result["layers"].cast<py::array_t<uint8_t, py::array::c_style | py::array::forcecast>>();
 
-        if channels.size != 0 or len( features ) != 0:
-            dataset_count_total += 1
-        
-        channels_weight = dataset_channels_weights[dataset_index]
-        features_weight = dataset_features_weights[dataset_index]
+            const auto count = static_cast<size_t>( indices_array.size() );
+            auto indices = std::vector<uint32_t>( indices_array.data(), indices_array.data() + count );
+            auto coordinates = std::vector<vec2<float>>( count );
+            std::memcpy( coordinates.data(), coordinates_array.data(), count * sizeof( vec2<float> ) );
+            auto layers = std::vector<uint8_t>( layers_array.data(), layers_array.data() + count );
 
-        print( f"[Embedding] Dataset {dataset_index}: ({dataset.shape}, {dataset.dtype}), channels: {len(channels)} (contribution = {channels_weight:.1%}), features: {len(features)} (contribution = {features_weight:.1%}) " )
-
-    dimension_count = channel_count_total + feature_count_total
-    print( f"[Embedding] Total channel count: {channel_count_total}, total feature count: {feature_count_total}, dimension count: {dimension_count}" )
-
-    if dimension_count == 0:
-        raise ValueError( "Dimension count cannot be zero" )
-
-    # === Create a combined dataset === #
-    combined_dataset = np.zeros( ( datapoint_count, dimension_count ), dtype=np.float32 )
-
-    current_channel_index = 0
-    current_feature_index = channel_count_total
-
-    for dataset_index in range( len( datasets ) ):
-        dataset     = datasets[dataset_index]
-        channels    = datasets_channels[dataset_index]
-        features    = datasets_features[dataset_index]
-
-        for i, channel_index in enumerate( channels ):
-            combined_dataset[:, current_channel_index + i] = dataset[datapoint_indices, channel_index]
-        current_channel_index += channels.size
-
-        for i, feature in enumerate( features ):
-            combined_dataset[:, current_feature_index + i] = feature[datapoint_indices]
-        current_feature_index += len( features )
-    
-    print( f"[Embedding] Combined dataset: ({combined_dataset.shape}, {combined_dataset.dtype}) " )
-
-    # === Apply log-transform ==== #
-    if logtransform:
-        print( f"[Embedding] Applying log-transform to dataset" )
-        if np.any( combined_dataset < 0 ):
-            if logtransform_negative_values == "Clamp to Zero":
-                combined_dataset[combined_dataset < 0] = 0.0
-            else:
-                raise ValueError( "Unknown option for handling negative values in log-transform" )
-        np.log1p( combined_dataset, out=combined_dataset )
-
-    # === Normalize dataset ==== #
-    if normalization != "None":
-        print( f"[Embedding] Normalizing dataset with method: {normalization} " )
-
-        normalization_groups = []
-
-        current_channel_index = 0
-        current_feature_index = channel_count_total
-
-        for dataset_index in range( len( datasets ) ):
-            channels    = datasets_channels[dataset_index]
-            features    = datasets_features[dataset_index]
-
-            channels_weight = dataset_channels_weights[dataset_index]
-            features_weight = dataset_features_weights[dataset_index]   
-
-            if len( channels ) > 0:
-                channels_weight = channels_weight / np.sqrt( len( channels ) )
-
-                if normalization_per_channel:
-                    for i in range( len( channels ) ):
-                        normalization_groups.append( (
-                            slice( current_channel_index + i, current_channel_index + i + 1 ),
-                            channels_weight,
-                            dataset_index,
-                            f"channel {i}"
-                        ) )
-                else:
-                    normalization_groups.append( (
-                        slice( current_channel_index, current_channel_index + channels.size ),
-                        channels_weight,
-                        dataset_index,
-                        "channels"
-                    ) )
-                current_channel_index += len( channels )
-            
-            if len( features ) > 0:
-                features_weight = features_weight / np.sqrt( len( features ) )    
-
-                for i in range( len( features ) ):
-                    normalization_groups.append( (
-                        slice( current_feature_index, current_feature_index + 1 ),
-                        features_weight,
-                        dataset_index,
-                        f"feature {i}"
-                    ) )
-                    current_feature_index += 1
-
-        for group_slice, weight, dataset_index, label in normalization_groups:
-            group_dataview = combined_dataset[:, group_slice]
-
-            if normalization == "Z-score":
-                group_mean        = np.mean( group_dataview )
-                group_std         = np.std( group_dataview )
-                np.subtract( group_dataview, group_mean, out=group_dataview )
-                if group_std == 0.0:
-                    print( f"[Embedding] Warning: Standard deviation is zero for dataset {dataset_index} ({label}) in {group_slice}" )
-                else:
-                    np.divide( group_dataview, group_std, out=group_dataview )
-
-            elif normalization == "Min-Max":
-                group_minimum     = np.min( group_dataview )
-                group_maximum     = np.max( group_dataview )
-                group_range       = group_maximum - group_minimum
-                np.subtract( group_dataview, group_minimum, out=group_dataview )
-                np.divide( group_dataview, group_range, out=group_dataview )
-            
-            np.multiply( group_dataview, weight, out=group_dataview )
-
-            print( f"[Embedding] Normalized dataset {dataset_index} ({label}) in {group_slice} with weight = {weight:.4}. Total variance after normalization: {np.var( group_dataview ):.6f} " )
-
-    # === Train model and compute embedding ==== #
-    model                   = None
-    model_datapoint_indices = datapoint_indices.copy()
-
-    if algorithm == "PCA":
-        from sklearn.decomposition import PCA
-        model = PCA(
-            n_components    = 2,
-            random_state    = pca_random_state
-        )
-        embedding = model.fit_transform( combined_dataset ).astype( np.float32 )
-        print( f"[Embedding] Explained variance: {model.explained_variance_ratio_} (total: {np.sum(model.explained_variance_ratio_):.3f}) " )
-
-    elif algorithm == "UMAP":
-
-        if umap_preprocessing > 0:
-            print( f"[Embedding] Applying PCA initialization with {umap_preprocessing} components before UMAP embedding " )
-            if umap_preprocessing >= combined_dataset.shape[1]:
-                print( f"[Embedding] PCA initialization: number of components is greater than or equal to the number of dimensions in the dataset, skipping PCA initialization " )
-            else:
-                from sklearn.decomposition import PCA
-                model = PCA(
-                    n_components    = umap_preprocessing,
-                    random_state    = umap_random_state
-                )
-                combined_dataset = model.fit_transform( combined_dataset ).astype( np.float32 )
-                print( f"[Embedding] PCA initialization: explained variance: {model.explained_variance_ratio_} (total: {np.sum(model.explained_variance_ratio_):.3f}) " )        
-
-        import umap
-
-        print( f"[Embedding] Training UMAP model with")
-        print( f"[Embedding]  >> neighbors              = {umap_neighbors}")
-        print( f"[Embedding]  >> minimum distance       = {umap_minimum_distance}")
-        print( f"[Embedding]  >> metric                 = {umap_metric}")
-        print( f"[Embedding]  >> initialization         = {umap_initialization}")
-        print( f"[Embedding]  >> random state           = {umap_random_state if umap_random_state_enabled else "None"}")
-        print( f"[Embedding]  >> subsampling            = {umap_subsampling}")
-
-        model = umap.UMAP(
-            n_components	= 2,
-            n_neighbors		= umap_neighbors,
-            min_dist		= umap_minimum_distance,
-            metric			= umap_metric,
-            init            = umap_initialization,
-            random_state	= umap_random_state     if umap_random_state_enabled else None,
-            n_jobs			= 1                     if umap_random_state_enabled else -1,
-            verbose			= True
-        )
-        
-        if umap_subsampling == 1.0:
-            embedding               = model.fit_transform( combined_dataset ).astype( np.float32 )
-        else:
-            np.random.seed( 42 )
-            subsampling_filter      = np.random.choice( (True, False), combined_dataset.shape[0], p=(umap_subsampling, 1.0 - umap_subsampling) )
-            subsampling_dataset     = combined_dataset[subsampling_filter, :]
-            print( f"[Embedding] Subsampling dataset: {subsampling_dataset.shape}" )
-            
-            model_datapoint_indices = model_datapoint_indices[subsampling_filter]
-            
-            model.fit( subsampling_dataset )
-
-            umap_batchsize = combined_dataset.shape[0]
-            if umap_batchsize >= combined_dataset.shape[0]:
-                embedding = model.transform( combined_dataset ).astype( np.float32 )
-            else:
-                embedding = np.zeros( ( combined_dataset.shape[0], 2 ), dtype=np.float32 )
-
-                batch_count = ( combined_dataset.shape[0] + umap_batchsize - 1 ) // umap_batchsize
-
-                for batch_index, batch_start in enumerate( range( 0, combined_dataset.shape[0], umap_batchsize ) ):
-                    print( f"[Embedding] Transforming batch {batch_index + 1} / {batch_count}: " )
-                    batch_end = min( batch_start + umap_batchsize, combined_dataset.shape[0] )
-                    embedding[batch_start:batch_end, :] = model.transform( combined_dataset[batch_start:batch_end, :] ).astype( np.float32 )
-
-    elif algorithm == "t-SNE":
-        from sklearn.manifold import TSNE
-        model = TSNE(
-            n_components    = 2,
-            perplexity      = tsne_perplexity,
-            verbose         = 2
-        )
-                            
-        embedding = model.fit_transform( combined_dataset ).astype( np.float32 )
-                        
-    else:
-        raise ValueError( f"Unknown embedding algorithm: {algorithm}" )
-
-    print( f"[Embedding] Finished computing embedding: {embedding.shape}" )
-    embedding = embedding - np.mean( embedding, axis=0 )
-    embedding = embedding / np.max( np.abs( embedding ) )
-    
-    model = (model, model_datapoint_indices)
-
-except Exception as exception:
-    error = str( exception ))", py::globals(), locals );
+            embedding = QSharedPointer<Embedding>::create( std::move( indices ), std::move( coordinates ), std::move( layers ) );
+            embedding->update_model( result["model"] );
+            embedding->update_description( QString::fromStdString( result["description"].cast<std::string>() ) );
+            summary = QString::fromStdString( result["summary"].cast<std::string>() );
         }
         catch( const py::error_already_set& error )
         {
-            locals["error"] = error.what();
+            const auto message = embedding_pipeline::error_message( error );
+            Console::error( std::format( "Python error during embedding creation: {}", error.what() ) );
+            QMessageBox::critical( this, "Create Embedding...", "The embedding could not be created.\n\n" + message );
+            return;
         }
-
-        if( const auto error = locals["error"].cast<std::string>(); error.empty() )
+        catch( const std::exception& exception )
         {
-            const auto filepath = std::filesystem::path { filepath_label->text().toStdWString() };
-            const auto extension = filepath.extension();
-            if( extension == ".csv" )
-            {
-                auto stream = std::ofstream { filepath, std::ios::out };
-                if( !stream )
-                {
-                    QMessageBox::critical( nullptr, "", "Failed to open output file", QMessageBox::Ok );
-                    this->reject();
-                    return;
-                }
-
-                const auto datapoint_indices = locals["datapoint_indices"].cast<py::array_t<uint32_t>>();
-                const auto embedding = locals["embedding"].cast<py::array_t<float>>();
-
-                for( py::ssize_t i = 0; i < datapoint_indices.size(); ++i )
-                {
-                    stream << datapoint_indices.at( i ) << ',' << embedding.at( i, 0 ) << ',' << embedding.at( i, 1 ) << '\n';
-                }
-            }
-            else if( extension == ".mia" )
-            {
-                auto stream = MIAFileStream { filepath, std::ios::out };
-                if( !stream )
-                {
-                    QMessageBox::critical( nullptr, "", "Failed to open output file", QMessageBox::Ok );
-                    this->reject();
-                    return;
-                }
-
-                const auto datapoint_indices    = locals["datapoint_indices"].cast<py::array_t<uint32_t>>();
-                const auto embedding            = locals["embedding"].cast<py::array_t<float>>();
-                const auto model                = locals["model"].cast<py::object>();
-
-                stream.write( std::string { "Embedding" } );
-                stream.write( static_cast<uint32_t>( datapoint_indices.size() ) );
-                stream.write( datapoint_indices.data(), datapoint_indices.nbytes() );
-                stream.write( embedding.data(), embedding.nbytes() );
-
-                if( export_model->currentText() == "Yes" )
-                {
-                    stream.write( model );
-                }
-            }
-            else
-            {
-                Console::error( "Unsupported file format: " + extension.string() );
-                QMessageBox::critical( nullptr, "", "Unsupported file format", QMessageBox::Ok );
-                this->reject();
-                return;
-            }
-
-            _filepath = filepath;
-            _model = locals["model"];
-            this->accept();
+            Console::error( std::format( "Error during embedding creation: {}", exception.what() ) );
+            QMessageBox::critical( this, "Create Embedding...", "The embedding could not be created.\n\n" + QString::fromStdString( exception.what() ) );
+            return;
         }
-        else
+
+        if( const auto error = embedding->save( filepath, export_model->currentText() == "Yes" ) )
         {
-            Console::error( std::format( "Python error during embedding creation: {}", error ) );
-            QMessageBox::critical( nullptr, "", "Failed to create embedding", QMessageBox::Ok );
-            this->reject();
+            QMessageBox::critical( this, "Create Embedding...", "The embedding was created but could not be saved:\n\n" + *error );
         }
+
+        Console::info( summary.toStdString() );
+        _filepath = filepath;
+        _model = embedding->model();
+        _embedding = embedding;
+        this->accept();
     } );
 }
 
@@ -978,4 +713,8 @@ const std::filesystem::path& EmbeddingCreator::filepath() const noexcept
 py::object EmbeddingCreator::model() const noexcept
 {
     return _model;
+}
+QSharedPointer<Embedding> EmbeddingCreator::embedding() const noexcept
+{
+    return _embedding;
 }

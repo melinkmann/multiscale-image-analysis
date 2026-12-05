@@ -1,7 +1,13 @@
 #include "embedding_viewer.hpp"
 
 #include "embedding_creator.hpp"
+#include "embedding_pipeline.hpp"
+#include "feature.hpp"
 #include "renderdoc_app.h"
+#include "sample_layout.hpp"
+#include "segment_selector.hpp"
+
+#include <map>
 
 #include <qactiongroup.h>
 #include <qapplication.h>
@@ -12,8 +18,17 @@
 #include <qmessagebox.h>
 #include <qmenu.h>
 #include <qmimedata.h>
+#include <qcombobox.h>
+#include <qfontdatabase.h>
+#include <qformlayout.h>
+#include <qlabel.h>
+#include <qlistwidget.h>
 #include <qopenglversionfunctionsfactory.h>
 #include <qpainter.h>
+#include <qplaintextedit.h>
+#include <qpushbutton.h>
+#include <qspinbox.h>
+#include <qvector4d.h>
 
 #define NOMINMAX
 #include <windows.h>
@@ -63,6 +78,8 @@ EmbeddingRenderer::EmbeddingRenderer()
         layout( location = 0 ) uniform mat4 projection_matrix;
         layout( location = 1 ) uniform float point_size;
         layout( location = 2 ) uniform bool use_point_colors;
+        layout( location = 3 ) uniform bool use_uniform_color;
+        layout( location = 4 ) uniform vec4 uniform_color;
 
         layout( binding = 0 ) restrict readonly buffer PointPositionsBuffer
         {
@@ -92,7 +109,11 @@ EmbeddingRenderer::EmbeddingRenderer()
             gl_Position     = projection_matrix * vec4( point_positions[gl_VertexID], 0.0, 1.0 );
             gl_PointSize    = point_size;
 
-            if( use_point_colors ) 
+            if( use_uniform_color )
+            {
+                color_output = uniform_color;
+            }
+            else if( use_point_colors )
             {
                 color_output = point_colors[gl_VertexID];
             }
@@ -250,6 +271,7 @@ void EmbeddingRenderer::update_points( const std::vector<vec2<float>>& point_pos
     _buffers.point_indices.bind();
     _buffers.point_indices.allocate( point_indices.data(), static_cast<int>( point_indices.size() * sizeof( uint32_t ) ) );
 
+    _point_count = static_cast<uint32_t>( point_positions.size() );
     _context.doneCurrent();
 }
 void EmbeddingRenderer::update_segmentation( Array<uint32_t> segmentation_numbers, Array<vec4<float>> segment_colors )
@@ -276,14 +298,18 @@ void EmbeddingRenderer::update_point_colors( Array<vec4<float>> point_colors )
 
 QImage EmbeddingRenderer::render( const QMatrix4x4& projection_matrix, GLfloat point_size, bool use_point_colors )
 {
-    _context.makeCurrent( &_surface );
-
-    _buffers.point_positions.bind();
-    const auto point_count = static_cast<GLsizei>( _buffers.point_positions.size() / sizeof( vec2<float> ) );
-    if( !point_count )
+    return this->render( projection_matrix, point_size, use_point_colors ? PointColors::ePerPoint : PointColors::eSegments, 0, _point_count );
+}
+QImage EmbeddingRenderer::render( const QMatrix4x4& projection_matrix, GLfloat point_size, PointColors colors, uint32_t first, uint32_t count, vec4<float> uniform_color )
+{
+    first = std::min( first, _point_count );
+    count = std::min( count, _point_count - first );
+    if( !count )
     {
         return QImage {};
     }
+
+    _context.makeCurrent( &_surface );
 
     // if( _renderdoc ) _renderdoc->StartFrameCapture( nullptr, nullptr );
 
@@ -294,10 +320,13 @@ QImage EmbeddingRenderer::render( const QMatrix4x4& projection_matrix, GLfloat p
     _functions->glClearColor( 0.0f, 0.0f, 0.0f, 0.0f );
     _functions->glClear( GL_COLOR_BUFFER_BIT );
 
+    const auto use_point_colors = colors == PointColors::ePerPoint;
     _shader_programs.render_points.bind();
     _shader_programs.render_points.setUniformValue( "projection_matrix", projection_matrix );
     _shader_programs.render_points.setUniformValue( "point_size", point_size );
     _shader_programs.render_points.setUniformValue( "use_point_colors", use_point_colors );
+    _shader_programs.render_points.setUniformValue( "use_uniform_color", colors == PointColors::eUniform );
+    _shader_programs.render_points.setUniformValue( "uniform_color", QVector4D { uniform_color.x, uniform_color.y, uniform_color.z, uniform_color.w } );
 
     _functions->glBindBufferBase( GL_SHADER_STORAGE_BUFFER, 0, _buffers.point_positions.bufferId() );
     _functions->glBindBufferBase( GL_SHADER_STORAGE_BUFFER, 1, _buffers.point_indices.bufferId() );
@@ -312,7 +341,8 @@ QImage EmbeddingRenderer::render( const QMatrix4x4& projection_matrix, GLfloat p
     _functions->glEnable( GL_BLEND );
     _functions->glBlendFunc( GL_ONE, GL_ONE );
 
-    _functions->glDrawArrays( GL_POINTS, 0, point_count );
+    // gl_VertexID starts at `first`, so the buffers are indexed as for a full draw
+    _functions->glDrawArrays( GL_POINTS, static_cast<GLint>( first ), static_cast<GLsizei>( count ) );
 
     _shader_programs.postprocessing.bind();
     _functions->glBindImageTexture( 0, _framebuffer->texture(), 0, GL_FALSE, 0, GL_READ_WRITE, GL_RGBA32F );
@@ -405,19 +435,18 @@ EmbeddingViewer::EmbeddingViewer( Database& database ) : _database { database },
     const auto colormap_embedding = _database.colormap_embedding();
     QObject::connect( colormap_embedding.get(), &ColormapEmbedding::colors_changed, this, &EmbeddingViewer::update_coloring );
 
-    this->update_coloring();
-
-    QObject::connect( &_database, &Database::embedding_changed, this, [this] ()
-    {
-        if( const auto embedding = _database.embedding() )
-        {
-            _renderer->update_points( embedding->coordinates(), embedding->indices() );
-        }
-
-        _scatterplot_image_valid = false;
-        this->update();
-    } );
+    QObject::connect( &_database, &Database::embedding_changed, this, &EmbeddingViewer::update_points );
     QObject::connect( &_database, &Database::highlighted_element_index_changed, this, qOverload<>( &QWidget::update ) );
+
+    // Several samples: points of hidden samples are not drawn; colouring by sample
+    if( const auto sample_layout = _database.sample_layout() )
+    {
+        QObject::connect( sample_layout.get(), &SampleLayout::visibility_changed, this, &EmbeddingViewer::update_points );
+        QObject::connect( sample_layout.get(), &SampleLayout::layout_changed, this, &EmbeddingViewer::update_points );
+        QObject::connect( sample_layout.get(), &SampleLayout::samples_changed, this, &EmbeddingViewer::update_coloring );
+    }
+
+    this->update_points();
 }
 
 void EmbeddingViewer::resizeEvent( QResizeEvent* event )
@@ -446,15 +475,12 @@ void EmbeddingViewer::paintEvent( QPaintEvent* event )
         return;
     }
 
-    const auto& indices = embedding->indices();
     const auto& coordinates = embedding->coordinates();
 
     // Render scatterplot
     if( !_scatterplot_image_valid )
     {
-        const auto adjusted_point_size = ( _point_size * std::sqrt( _projection_matrix( 0, 0 ) ) ) / 72.0 * QGuiApplication::primaryScreen()->physicalDotsPerInch() / ( static_cast<double>( extent ) / _renderer->texture_size() );
-        const auto user_point_colors = _coloring == ColoringMode::eFalseColoring;
-        _scatterplot_image = _renderer->render( _projection_matrix, adjusted_point_size, user_point_colors );
+        _scatterplot_image = this->render_points( static_cast<double>( extent ), static_cast<uint32_t>( _renderer->texture_size() ) );
         _scatterplot_image_valid = true;
     }
 
@@ -463,17 +489,21 @@ void EmbeddingViewer::paintEvent( QPaintEvent* event )
     painter.setCompositionMode( QPainter::CompositionMode_SourceOver );
 
     // Render highlighted element
-    if( const auto element_index = _database.highlighted_element_index(); element_index.has_value() )
+    if( const auto element_index = _database.highlighted_element_index(); element_index.has_value() && this->is_drawn( *element_index ) )
     {
-        const auto iterator = std::lower_bound( indices.begin(), indices.end(), *element_index );
-        if( iterator != indices.end() && *iterator == *element_index )
+        if( const auto point_index = embedding->point_index( *element_index ) )
         {
-            const auto position = coordinates[std::distance( indices.begin(), iterator )];
+            const auto position = coordinates[*point_index];
             const auto screen = this->world_to_screen( QPointF { position.x, position.y } );
+            const auto projected = embedding->layers()[*point_index] == Embedding::eProjected;
 
             auto color = QColor { 230, 230, 230, 255 };
 
-            if( _coloring == ColoringMode::eSegmentation )
+            if( !projected && _grey_training && _training_count < _drawn_positions.size() )
+            {
+                color = QColor { 178, 178, 178, 255 };
+            }
+            else if( _coloring == ColoringMode::eSegmentation )
             {
                 const auto segment_number   = _database.segmentation()->segment_number( *element_index );
                 const auto segment          = _database.segmentation()->segment( segment_number );
@@ -487,13 +517,26 @@ void EmbeddingViewer::paintEvent( QPaintEvent* event )
                     color = colors[*element_index].qcolor();
                 }
             }
+            else if( _coloring == ColoringMode::eSample )
+            {
+                const auto sample_layout = _database.sample_layout();
+                if( const auto sample_index = sample_layout ? sample_layout->sample_index( *element_index ) : -1; sample_index >= 0 )
+                {
+                    color = sample_layout->sample( static_cast<uint32_t>( sample_index ) ).color.qcolor();
+                }
+            }
 
-            const auto radius = std::sqrt( _projection_matrix( 0, 0 ) ) * _point_size + 3.0;
+            const auto radius = std::sqrt( _projection_matrix( 0, 0 ) ) * ( projected ? _projected_point_size : _point_size ) + 3.0;
 
             painter.setPen( QPen { QColor { Qt::black }, 1.0 } );
             painter.setBrush( color );
             painter.drawEllipse( screen, radius, radius );
         }
+    }
+
+    if( _coloring == ColoringMode::eSample )
+    {
+        this->draw_sample_legend( painter, content_rectangle );
     }
 
     // Render border
@@ -560,41 +603,20 @@ void EmbeddingViewer::mouseReleaseEvent( QMouseEvent* event )
                 _database.populate_segmentation_menu( context_menu, true );
                 context_menu.addSeparator();
 
-                auto embedding_menu = context_menu.addMenu( "Embedding" );
-
-                embedding_menu->addAction( "Create", [this]
-                {
-                    auto embedding_creator = EmbeddingCreator {};
-                    if( embedding_creator.exec() == QDialog::Accepted )
-                    {
-                        this->import_embedding( embedding_creator.filepath() );
-
-                        if( auto embedding = _database.embedding() )
-                        {
-                            embedding->update_model( embedding_creator.model() );
-                        }
-                    }
-                } );
-                embedding_menu->addAction( "Import", [this]
-                {
-                    auto selected_filter = QString { "*.mia" };
-                    const auto filepath = QFileDialog::getOpenFileName( this, "Import Embedding...", "", "*.csv;;*.mia", &selected_filter );
-                    this->import_embedding( std::filesystem::path { filepath.toStdWString() } );
-                } );
-
-                if( _database.dataset()->spatial_metadata() )
-                {
-                    embedding_menu->addAction( "Channels (experimental)", this, &EmbeddingViewer::request_channels_embedding );
-                }
+                this->populate_embedding_menu( context_menu );
 
                 auto coloring_menu = context_menu.addMenu( "Coloring" );
                 auto coloring_action_group = new QActionGroup { coloring_menu };
                 coloring_action_group->setExclusive( true );
 
-                const auto coloring_options = std::vector<std::pair<const char*, ColoringMode>> {
+                auto coloring_options = std::vector<std::pair<const char*, ColoringMode>> {
                     { "Segmentation", ColoringMode::eSegmentation },
                     { "False-coloring", ColoringMode::eFalseColoring }
                 };
+                if( const auto sample_layout = _database.sample_layout(); sample_layout && sample_layout->sample_count() > 1 )
+                {
+                    coloring_options.push_back( { "Sample", ColoringMode::eSample } );
+                }
 
                 for( const auto [label, coloring] : coloring_options )
                 {
@@ -637,6 +659,42 @@ void EmbeddingViewer::mouseReleaseEvent( QMouseEvent* event )
                     action->setCheckable( true );
                     action->setChecked( _point_size == size );
                     point_size_action_group->addAction( action );
+                }
+
+                // Projected embeddings: training and projected points as layers
+                if( const auto embedding = _database.embedding(); embedding && embedding->has_projection() )
+                {
+                    auto layers_menu = context_menu.addMenu( "Projected Points" );
+
+                    const auto add_toggle = [this, layers_menu] ( const char* label, bool& value )
+                    {
+                        auto action = layers_menu->addAction( label, [this, &value] ( bool checked )
+                        {
+                            value = checked;
+                            this->update_points();
+                        } );
+                        action->setCheckable( true );
+                        action->setChecked( value );
+                    };
+                    add_toggle( "Show Training Points", _show_training );
+                    add_toggle( "Show Projected Points", _show_projected );
+                    add_toggle( "Grey Out Training Points", _grey_training );
+
+                    auto projected_size_menu = layers_menu->addMenu( "Projected Point Size" );
+                    auto projected_size_group = new QActionGroup { projected_size_menu };
+                    projected_size_group->setExclusive( true );
+                    for( const auto [label, size] : size_options )
+                    {
+                        const auto action = projected_size_menu->addAction( label, [this, size]
+                        {
+                            _projected_point_size = size;
+                            _scatterplot_image_valid = false;
+                            this->update();
+                        } );
+                        action->setCheckable( true );
+                        action->setChecked( _projected_point_size == size );
+                        projected_size_group->addAction( action );
+                    }
                 }
 
                 context_menu.addAction( "Reset View", [this] { this->reset_projection_matrix(); } );
@@ -692,24 +750,25 @@ void EmbeddingViewer::mouseMoveEvent( QMouseEvent* event )
         }
     }
 
-    if( const auto embedding = _database.embedding() )
+    // Only drawn points (visible samples, shown layers) can be hovered
+    if( _search_tree )
     {
-        const auto& indices = embedding->indices();
-        const auto& coordinates = embedding->coordinates();
-        const auto& search_tree = embedding->search_tree();
-
         const auto world = this->screen_to_world( event->position() );
-        const auto nearest_neighbor_index = search_tree.nearest_neighbor( vec2<float> { static_cast<float>( world.x() ), static_cast<float>( world.y() ) } );
-        const auto nearest_neighbor_world = coordinates[nearest_neighbor_index];
-        const auto nearest_neighbor_screen = this->world_to_screen( QPointF { nearest_neighbor_world.x, nearest_neighbor_world.y } );
+        const auto nearest_neighbor_index = _search_tree->nearest_neighbor( vec2<float> { static_cast<float>( world.x() ), static_cast<float>( world.y() ) } );
+        if( nearest_neighbor_index < _drawn_positions.size() )
+        {
+            const auto nearest_neighbor_world = _drawn_positions[nearest_neighbor_index];
+            const auto nearest_neighbor_screen = this->world_to_screen( QPointF { nearest_neighbor_world.x, nearest_neighbor_world.y } );
+            const auto point_size = nearest_neighbor_index < _training_count ? _point_size : _projected_point_size;
 
-        if( QLineF { event->position(), nearest_neighbor_screen }.length() <= std::sqrt( _projection_matrix( 0, 0 ) ) * _point_size + 5.0 )
-        {
-            _database.update_highlighted_element_index( indices[nearest_neighbor_index] );
-        }
-        else
-        {
-            _database.update_highlighted_element_index( std::nullopt );
+            if( QLineF { event->position(), nearest_neighbor_screen }.length() <= std::sqrt( _projection_matrix( 0, 0 ) ) * point_size + 5.0 )
+            {
+                _database.update_highlighted_element_index( _drawn_elements[nearest_neighbor_index] );
+            }
+            else
+            {
+                _database.update_highlighted_element_index( std::nullopt );
+            }
         }
     }
 
@@ -758,38 +817,50 @@ QPointF EmbeddingViewer::screen_to_world( const QPointF& screen ) const
 
 void EmbeddingViewer::update_coloring()
 {
-    if( _coloring == ColoringMode::eSegmentation )
+    // The segment numbers are uploaded in every colouring: the lasso writes into them, and stale
+    // numbers would undo segment changes made elsewhere
+    const auto segmentation = _database.segmentation();
+    auto segment_colors = Array<vec4<float>>::allocate( segmentation->segment_count() );
+    segment_colors[0] = vec4<float> { 0.9f, 0.9f, 0.9f, 1.0f };
+    for( uint32_t segment_number = 1; segment_number < segmentation->segment_count(); ++segment_number )
     {
-        const auto segmentation = _database.segmentation();
-        auto segment_colors = Array<vec4<float>>::allocate( segmentation->segment_count() );
-        segment_colors[0] = vec4<float> { 0.9f, 0.9f, 0.9f, 1.0f };
-        for( uint32_t segment_number = 1; segment_number < segmentation->segment_count(); ++segment_number )
-        {
-            segment_colors[segment_number] = segmentation->segment( segment_number )->color();
-        }
-
-        _renderer->update_segmentation( _database.segmentation()->segment_numbers(), std::move( segment_colors ) );
+        segment_colors[segment_number] = segmentation->segment( segment_number )->color();
     }
-    else if( _coloring == ColoringMode::eFalseColoring )
+    _renderer->update_segmentation( segmentation->segment_numbers(), std::move( segment_colors ) );
+
+    if( _coloring == ColoringMode::eFalseColoring || _coloring == ColoringMode::eSample )
     {
-        const auto embedding = _database.embedding();
-        const auto colormap = _database.colormap_embedding();
-
-        if( !embedding || !colormap )
+        // One colour per drawn point
+        auto point_colors = Array<vec4<float>> { _drawn_elements.size(), vec4<float> { 1.0f, 1.0f, 1.0f, 1.0f } };
+        if( _coloring == ColoringMode::eFalseColoring )
         {
-            return;
+            if( const auto colormap = _database.colormap_embedding() )
+            {
+                const auto& colors = colormap->colors();
+                for( size_t i = 0; i < point_colors.size(); ++i )
+                {
+                    if( _drawn_elements[i] < colors.size() )
+                    {
+                        const auto color = colors[_drawn_elements[i]];
+                        point_colors[i] = vec4<float> { color.x, color.y, color.z, 1.0f };
+                    }
+                }
+            }
         }
-
-        const auto& indices = embedding->indices();
-        const auto& colors = colormap->colors();
-
-        auto point_colors = Array<vec4<float>>::allocate( indices.size() );
-        for( size_t i = 0; i < point_colors.size(); ++i )
+        else if( const auto sample_layout = _database.sample_layout() )
         {
-            const auto color = colors[indices[i]];
-            point_colors[i] = vec4<float> { color.x, color.y, color.z, 1.0f };
+            for( size_t i = 0; i < point_colors.size(); ++i )
+            {
+                if( _drawn_elements[i] < sample_layout->element_count() )
+                {
+                    if( const auto sample_index = sample_layout->sample_index( _drawn_elements[i] ); sample_index >= 0 )
+                    {
+                        const auto color = sample_layout->sample( static_cast<uint32_t>( sample_index ) ).color;
+                        point_colors[i] = vec4<float> { color.x, color.y, color.z, 1.0f };
+                    }
+                }
+            }
         }
-
         _renderer->update_point_colors( std::move( point_colors ) );
     }
 
@@ -811,79 +882,20 @@ void EmbeddingViewer::import_embedding( const std::filesystem::path& filepath )
         return;
     }
 
-    const auto extension = filepath.extension();
-    auto indices        = std::vector<uint32_t> {};
-    auto coordinates    = std::vector<vec2<float>> {};
-    auto model          = py::object { py::none {} };
-
-    if( extension == ".csv" )
+    auto error = QString {};
+    if( const auto embedding = Embedding::load( filepath, error ) )
     {
-        auto stream = std::ifstream { filepath };
-        if( !stream )
+        if( embedding->indices().back() >= _database.segmentation()->element_count() )
         {
-            QMessageBox::critical( this, "Import Embedding...", "Failed to open file" );
+            QMessageBox::critical( this, "Import Embedding...", "The embedding does not fit this dataset: it refers to pixels the dataset does not have." );
             return;
         }
-
-        while( stream )
-        {
-            std::string line;
-            std::getline( stream, line );
-            if( line.empty() ) continue;
-
-            auto stringstream = std::stringstream { line };
-
-            uint32_t index;
-            ( stringstream >> index ).ignore( 1 );
-
-            float x, y;
-            ( stringstream >> x ).ignore( 1 );
-            ( stringstream >> y ).ignore( 1 );
-
-            indices.push_back( index );
-            coordinates.push_back( vec2<float> { x, y } );
-        }
-    }
-    else if( extension == ".mia" )
-    {
-        auto stream = MIAFileStream { filepath, std::ios::in };
-        if( !stream )
-        {
-            QMessageBox::critical( this, "Import Embedding...", "Failed to open file" );
-            return;
-        }
-
-        const auto identifier = stream.read<std::string>();
-        if( identifier != "Embedding" )
-        {
-            QMessageBox::critical( this, "Import Embedding...", "Invalid embedding file" );
-            return;
-        }
-
-        const auto element_count = stream.read<uint32_t>();
-        indices.resize( element_count );
-        coordinates.resize( element_count );
-
-        stream.read( indices.data(), element_count * sizeof( uint32_t ) );
-        stream.read( coordinates.data(), element_count * sizeof( vec2<float> ) );
-
-        if( stream.application_version() >= config::ApplicationVersion { 1, 0, 4 } && !stream.finished() )
-        {
-            Console::info( "Importing embedding model..." );
-            stream.read( model );
-        }
+        _database.update_embedding( embedding );
     }
     else
     {
-        Console::error( "Unsupported file format: " + filepath.string() );
-        QMessageBox::critical( this, "Import Embedding...", "Unsupported file format" );
-    }
-
-    if( !indices.empty() && !coordinates.empty() )
-    {
-        auto embedding = QSharedPointer<Embedding>::create( indices, coordinates );
-        embedding->update_model( model );
-        _database.update_embedding( embedding );
+        Console::error( "Failed to import embedding: " + error.toStdString() );
+        QMessageBox::critical( this, "Import Embedding...", error );
     }
 }
 void EmbeddingViewer::create_screenshot( uint32_t scaling ) const
@@ -894,11 +906,9 @@ void EmbeddingViewer::create_screenshot( uint32_t scaling ) const
     {
         scaling = std::max( scaling, 1u );
 
-        _renderer->update_texture_size( scaling * EmbeddingRenderer::default_texture_size );
+        _renderer->update_texture_size( static_cast<int>( scaling * EmbeddingRenderer::default_texture_size ) );
         const auto extent = std::min( this->width(), this->height() ) - 20;
-        const auto adjusted_point_size = ( _point_size * std::sqrt( _projection_matrix( 0, 0 ) ) ) / 72.0 * QGuiApplication::primaryScreen()->physicalDotsPerInch() / ( static_cast<double>( extent ) / _renderer->texture_size() );
-        const auto user_point_colors = _coloring == ColoringMode::eFalseColoring;
-        const auto image = _renderer->render( _projection_matrix, adjusted_point_size, user_point_colors );
+        const auto image = this->render_points( static_cast<double>( extent ), static_cast<uint32_t>( _renderer->texture_size() ) );
         _renderer->update_texture_size( EmbeddingRenderer::default_texture_size );
 
         if( filepath == "clipboard" )
@@ -921,6 +931,666 @@ void EmbeddingViewer::create_screenshot( uint32_t scaling ) const
             image.save( filepath );
         }
     }
+}
+
+// ----- EmbeddingViewer: projected embeddings (plan Phase 4) ----- //
+
+namespace
+{
+    // Wait cursor while a long computation blocks the window
+    class WaitCursor
+    {
+    public:
+        WaitCursor()
+        {
+            QApplication::setOverrideCursor( Qt::WaitCursor );
+        }
+        ~WaitCursor()
+        {
+            QApplication::restoreOverrideCursor();
+        }
+        WaitCursor( const WaitCursor& ) = delete;
+        WaitCursor& operator=( const WaitCursor& ) = delete;
+    };
+
+    // A view of the values for Python (an empty array if there are none: a memoryview needs data)
+    template<class Type> py::object vector_memoryview( const std::vector<Type>& values )
+    {
+        if( values.empty() )
+        {
+            return py::module_::import( "numpy" ).attr( "empty" )( 0, py::dtype::of<Type>() );
+        }
+        return py::memoryview::from_buffer( values.data(), { values.size() }, { sizeof( Type ) } );
+    }
+
+    // Model, inputs and sample arguments for the module's functions; std::nullopt after showing
+    // why not
+    struct PipelineCall
+    {
+        py::object model;
+        py::list inputs;
+        py::dict arguments;
+    };
+    std::optional<PipelineCall> prepare_call( QWidget* parent, const QString& title, const Embedding& embedding, const Database& database )
+    {
+        const auto databases = EmbeddingCreator::database_registry;
+        if( !databases )
+        {
+            return std::nullopt;
+        }
+        auto error = QString {};
+        const auto model = embedding.model();
+        const auto blocks = embedding_pipeline::resolve( model, *databases, error );
+        const auto inputs = blocks ? embedding_pipeline::inputs( *blocks, error ) : std::nullopt;
+        if( !inputs )
+        {
+            QMessageBox::critical( parent, title, error );
+            return std::nullopt;
+        }
+        const auto element_count = database.segmentation()->element_count();
+        return PipelineCall { model, *inputs, embedding_pipeline::sample_arguments( database.sample_layout().get(), element_count ) };
+    }
+}
+
+void EmbeddingViewer::update_points()
+{
+    _search_tree.reset();
+    _drawn_positions.clear();
+    _drawn_elements.clear();
+    _training_count = 0;
+
+    if( const auto embedding = _database.embedding() )
+    {
+        const auto element_count = _database.segmentation()->element_count();
+        const auto visible_elements = SampleLayout::visible_elements( _database.sample_layout().get(), element_count );
+        const auto& indices = embedding->indices();
+        const auto& coordinates = embedding->coordinates();
+        const auto& layers = embedding->layers();
+
+        _drawn_positions.reserve( indices.size() );
+        _drawn_elements.reserve( indices.size() );
+        for( const auto layer : { Embedding::eTraining, Embedding::eProjected } )
+        {
+            if( layer == Embedding::eTraining ? _show_training : _show_projected )
+            {
+                for( size_t i = 0; i < indices.size(); ++i )
+                {
+                    if( layers[i] == layer && indices[i] < element_count && visible_elements.contains( indices[i] ) )
+                    {
+                        _drawn_positions.push_back( coordinates[i] );
+                        _drawn_elements.push_back( indices[i] );
+                    }
+                }
+            }
+            if( layer == Embedding::eTraining )
+            {
+                _training_count = static_cast<uint32_t>( _drawn_positions.size() );
+            }
+        }
+    }
+
+    _renderer->update_points( _drawn_positions, _drawn_elements );
+    if( !_drawn_positions.empty() )
+    {
+        _search_tree.reset( new Embedding::SearchTree { _drawn_positions } );
+    }
+    this->update_coloring();
+}
+
+GLfloat EmbeddingViewer::adjusted_point_size( GLfloat point_size, double extent, uint32_t texture_size ) const
+{
+    return static_cast<GLfloat>( ( point_size * std::sqrt( _projection_matrix( 0, 0 ) ) ) / 72.0 * QGuiApplication::primaryScreen()->physicalDotsPerInch() / ( extent / texture_size ) );
+}
+
+QImage EmbeddingViewer::render_points( double extent, uint32_t texture_size ) const
+{
+    const auto colors = _coloring == ColoringMode::eSegmentation ? EmbeddingRenderer::PointColors::eSegments : EmbeddingRenderer::PointColors::ePerPoint;
+    const auto count = static_cast<uint32_t>( _drawn_positions.size() );
+    const auto projected_count = count - _training_count;
+
+    // Training points first; projected points on top of them
+    auto image = QImage {};
+    if( _training_count > 0 )
+    {
+        const auto grey = _grey_training && projected_count > 0;
+        image = _renderer->render( _projection_matrix, this->adjusted_point_size( _point_size, extent, texture_size ),
+            grey ? EmbeddingRenderer::PointColors::eUniform : colors, 0, _training_count, vec4<float> { 0.7f, 0.7f, 0.7f, 1.0f } );
+    }
+    if( projected_count > 0 )
+    {
+        auto projected = _renderer->render( _projection_matrix, this->adjusted_point_size( _projected_point_size, extent, texture_size ), colors, _training_count, projected_count );
+        if( image.isNull() )
+        {
+            image = std::move( projected );
+        }
+        else if( !projected.isNull() )
+        {
+            image = image.convertToFormat( QImage::Format_ARGB32_Premultiplied );
+            auto painter = QPainter { &image };
+            painter.drawImage( 0, 0, projected );
+        }
+    }
+    return image;
+}
+
+bool EmbeddingViewer::is_drawn( uint32_t element_index ) const
+{
+    const auto embedding = _database.embedding();
+    const auto point_index = embedding ? embedding->point_index( element_index ) : std::nullopt;
+    if( !point_index )
+    {
+        return false;
+    }
+    if( embedding->layers()[*point_index] == Embedding::eProjected ? !_show_projected : !_show_training )
+    {
+        return false;
+    }
+    const auto sample_layout = _database.sample_layout();
+    return !sample_layout || sample_layout->sample_count() == 0 || element_index >= sample_layout->element_count() || sample_layout->is_visible_element( element_index );
+}
+
+void EmbeddingViewer::draw_sample_legend( QPainter& painter, const QRect& content_rectangle ) const
+{
+    const auto sample_layout = _database.sample_layout();
+    if( !sample_layout )
+    {
+        return;
+    }
+
+    const auto metrics = painter.fontMetrics();
+    auto position = QPointF { content_rectangle.left() + 8.0, content_rectangle.top() + 8.0 + metrics.ascent() };
+    for( const auto& sample : sample_layout->samples() )
+    {
+        if( !sample.visible )
+        {
+            continue;
+        }
+        painter.setPen( Qt::NoPen );
+        painter.setBrush( sample.color.qcolor() );
+        painter.drawEllipse( QPointF { position.x() + 4.0, position.y() - metrics.ascent() / 2.0 + 1.0 }, 4.0, 4.0 );
+        painter.setPen( Qt::black );
+        painter.drawText( QPointF { position.x() + 14.0, position.y() }, sample.name );
+        position.ry() += metrics.height();
+    }
+}
+
+void EmbeddingViewer::populate_embedding_menu( QMenu& menu )
+{
+    auto embedding_menu = menu.addMenu( "Embedding" );
+
+    embedding_menu->addAction( "Create", [this]
+    {
+        auto embedding_creator = EmbeddingCreator {};
+        if( embedding_creator.exec() == QDialog::Accepted )
+        {
+            if( const auto embedding = embedding_creator.embedding() )
+            {
+                _database.update_embedding( embedding );
+            }
+            else
+            {
+                this->import_embedding( embedding_creator.filepath() );
+            }
+        }
+    } );
+    embedding_menu->addAction( "Import", [this]
+    {
+        auto selected_filter = QString { "*.mia" };
+        const auto filepath = QFileDialog::getOpenFileName( this, "Import Embedding...", "", "*.csv;;*.mia", &selected_filter );
+        this->import_embedding( std::filesystem::path { filepath.toStdWString() } );
+    } );
+
+    const auto embedding = _database.embedding();
+    auto export_action = embedding_menu->addAction( "Export...", this, &EmbeddingViewer::export_embedding );
+    export_action->setEnabled( static_cast<bool>( embedding ) );
+    auto settings_action = embedding_menu->addAction( "Settings...", this, &EmbeddingViewer::show_description );
+    settings_action->setEnabled( static_cast<bool>( embedding ) );
+
+    // Placing samples into the embedding needs a model that can do it
+    auto can_project = false;
+    if( embedding )
+    {
+        auto interpreter = py::interpreter {};
+        try
+        {
+            can_project = embedding_pipeline::can_project( embedding->model() );
+        }
+        catch( const py::error_already_set& error )
+        {
+            Console::warning( std::format( "Embedding model check failed: {}", error.what() ) );
+        }
+    }
+    embedding_menu->addSeparator();
+    auto project_action = embedding_menu->addAction( "Project Samples...", this, &EmbeddingViewer::project_samples );
+    project_action->setEnabled( can_project );
+    auto transfer_action = embedding_menu->addAction( "Transfer Segments to Projected Pixels...", this, &EmbeddingViewer::transfer_segments );
+    transfer_action->setEnabled( can_project && embedding->has_projection() );
+    auto ood_action = embedding_menu->addAction( "Out-of-Distribution Score", this, &EmbeddingViewer::create_ood_feature );
+    ood_action->setEnabled( can_project && embedding->has_projection() );
+    if( embedding && !can_project )
+    {
+        project_action->setToolTip( "Needs an embedding made by this version of MIA with PCA or UMAP, with its model" );
+        embedding_menu->setToolTipsVisible( true );
+    }
+
+    if( _database.dataset()->spatial_metadata() )
+    {
+        embedding_menu->addSeparator();
+        embedding_menu->addAction( "Channels (experimental)", this, &EmbeddingViewer::request_channels_embedding );
+    }
+}
+
+void EmbeddingViewer::export_embedding()
+{
+    const auto embedding = _database.embedding();
+    if( !embedding )
+    {
+        return;
+    }
+
+    auto selected_filter = QString { "*.mia" };
+    const auto filepath = QFileDialog::getSaveFileName( this, "Export Embedding...", "", "*.mia;;*.csv", &selected_filter );
+    if( filepath.isEmpty() )
+    {
+        return;
+    }
+
+    auto include_model = false;
+    if( filepath.endsWith( ".mia", Qt::CaseInsensitive ) && !embedding->model().is_none() )
+    {
+        include_model = QMessageBox::question( this, "Export Embedding...",
+            "Include the model? It is needed to place samples into the embedding later. A UMAP model can be large." ) == QMessageBox::Yes;
+    }
+
+    auto interpreter = py::interpreter {};
+    if( const auto error = embedding->save( std::filesystem::path { filepath.toStdWString() }, include_model ) )
+    {
+        QMessageBox::critical( this, "Export Embedding...", *error );
+    }
+}
+
+void EmbeddingViewer::show_description()
+{
+    const auto embedding = _database.embedding();
+    if( !embedding )
+    {
+        return;
+    }
+
+    auto text = embedding->description();
+    if( text.isEmpty() )
+    {
+        auto interpreter = py::interpreter {};
+        try
+        {
+            if( embedding_pipeline::is_pipeline( embedding->model() ) )
+            {
+                text = embedding_pipeline::describe( embedding->model() );
+            }
+        }
+        catch( const py::error_already_set& error )
+        {
+            Console::warning( std::format( "Embedding description failed: {}", error.what() ) );
+        }
+    }
+    if( text.isEmpty() )
+    {
+        text = "No settings were recorded for this embedding (made by an older MIA, or imported from a CSV file).";
+    }
+
+    auto dialog = QDialog { this };
+    dialog.setWindowTitle( "Embedding Settings" );
+    dialog.resize( 520, 600 );
+    auto text_edit = new QPlainTextEdit { text };
+    text_edit->setReadOnly( true );
+    text_edit->setFont( QFontDatabase::systemFont( QFontDatabase::FixedFont ) );
+    auto close = new QPushButton { "Close" };
+    auto layout = new QVBoxLayout { &dialog };
+    layout->addWidget( text_edit, 1 );
+    layout->addWidget( close );
+    QObject::connect( close, &QPushButton::clicked, &dialog, &QDialog::accept );
+    dialog.exec();
+}
+
+void EmbeddingViewer::project_samples()
+{
+    const auto embedding = _database.embedding();
+    if( !embedding )
+    {
+        return;
+    }
+
+    const auto segmentation = _database.segmentation();
+    const auto sample_layout = _database.sample_layout();
+    const auto has_samples = sample_layout && sample_layout->sample_count() > 0 && sample_layout->element_count() == segmentation->element_count();
+
+    // Preselected are the samples without points in the embedding yet
+    auto present = std::vector<uint8_t>( has_samples ? sample_layout->sample_count() : 0, 0 );
+    for( const auto element_index : embedding->indices() )
+    {
+        if( has_samples && element_index < sample_layout->element_count() )
+        {
+            if( const auto sample_index = sample_layout->sample_index( element_index ); sample_index >= 0 )
+            {
+                present[static_cast<size_t>( sample_index )] = 1;
+            }
+        }
+    }
+
+    auto dialog = QDialog { this };
+    dialog.setWindowTitle( "Project Samples..." );
+    auto samples_list = new QListWidget {};
+    samples_list->setSelectionMode( QAbstractItemView::NoSelection );
+    for( uint32_t sample_index = 0; has_samples && sample_index < sample_layout->sample_count(); ++sample_index )
+    {
+        const auto& sample = sample_layout->sample( sample_index );
+        auto item = new QListWidgetItem { sample.name + ( present[sample_index] ? " (has points)" : "" ) };
+        item->setFlags( item->flags() | Qt::ItemIsUserCheckable );
+        item->setCheckState( present[sample_index] ? Qt::Unchecked : Qt::Checked );
+        samples_list->addItem( item );
+    }
+    auto segment_selector = new SegmentSelector { segmentation };
+    auto button = new QPushButton { "Project" };
+    auto form = new QFormLayout { &dialog };
+    form->addRow( "Samples", samples_list );
+    form->setRowVisible( samples_list, has_samples );
+    form->addRow( "Filter", segment_selector );
+    form->addRow( new QLabel { "Pixels already in the embedding are left out." } );
+    form->addRow( button );
+    QObject::connect( button, &QPushButton::clicked, &dialog, &QDialog::accept );
+    if( dialog.exec() != QDialog::Accepted )
+    {
+        return;
+    }
+
+    auto samples = std::vector<uint32_t> {};
+    for( int row = 0; row < samples_list->count(); ++row )
+    {
+        if( samples_list->item( row )->checkState() == Qt::Checked )
+        {
+            samples.push_back( static_cast<uint32_t>( row ) );
+        }
+    }
+    if( has_samples && samples.empty() )
+    {
+        return;
+    }
+    const auto selected_segment = segment_selector->selected_segment();
+    const auto segment_number = selected_segment ? static_cast<int32_t>( selected_segment->number() ) : -1;
+
+    auto interpreter = py::interpreter {};
+    const auto wait_cursor = WaitCursor {};
+    auto summary = QString {};
+    try
+    {
+        auto module = embedding_pipeline::module();
+        const auto call = prepare_call( this, "Project Samples...", *embedding, _database );
+        if( !call )
+        {
+            return;
+        }
+
+        const auto element_samples = call->arguments.contains( "element_samples" ) ? py::object { call->arguments["element_samples"] } : py::object { py::none {} };
+        const auto segmentation_memoryview = py::memoryview::from_buffer( segmentation->segment_numbers().data(), { segmentation->element_count() }, { sizeof( uint32_t ) } );
+        const auto selected_rows = module.attr( "select_rows" )( segmentation->element_count(), segmentation_memoryview, segment_number, element_samples,
+            has_samples ? py::object { py::cast( samples ) } : py::object { py::none {} } );
+        const auto rows = py::module_::import( "numpy" ).attr( "setdiff1d" )( selected_rows, vector_memoryview( embedding->indices() ) );
+
+        const auto result = module.attr( "project" )( call->model, call->inputs, rows, **call->arguments );
+        const auto indices_array = result["indices"].cast<py::array_t<uint32_t, py::array::c_style | py::array::forcecast>>();
+        const auto coordinates_array = result["coordinates"].cast<py::array_t<float, py::array::c_style | py::array::forcecast>>();
+        summary = QString::fromStdString( result["summary"].cast<std::string>() );
+
+        const auto added = static_cast<size_t>( indices_array.size() );
+        if( added == 0 )
+        {
+            QMessageBox::information( this, "Project Samples...", "No pixels were placed into the embedding.\n\n" + summary );
+            return;
+        }
+
+        // The embedding with the new points as projected points
+        auto indices = embedding->indices();
+        auto coordinates = embedding->coordinates();
+        auto layers = embedding->layers();
+        indices.insert( indices.end(), indices_array.data(), indices_array.data() + added );
+        const auto points = reinterpret_cast<const vec2<float>*>( coordinates_array.data() );
+        coordinates.insert( coordinates.end(), points, points + added );
+        layers.insert( layers.end(), added, static_cast<uint8_t>( Embedding::eProjected ) );
+
+        auto projected = QSharedPointer<Embedding>::create( std::move( indices ), std::move( coordinates ), std::move( layers ) );
+        projected->update_model( call->model );     // now with the new samples' statistics
+        projected->update_description( embedding_pipeline::describe( call->model ) );
+        _database.update_embedding( projected );
+    }
+    catch( const py::error_already_set& error )
+    {
+        Console::error( std::format( "Python error while projecting samples: {}", error.what() ) );
+        QMessageBox::critical( this, "Project Samples...", "The samples could not be projected.\n\n" + embedding_pipeline::error_message( error ) );
+        return;
+    }
+    catch( const std::exception& exception )
+    {
+        QMessageBox::critical( this, "Project Samples...", "The samples could not be projected.\n\n" + QString::fromStdString( exception.what() ) );
+        return;
+    }
+
+    Console::info( summary.toStdString() );
+}
+
+void EmbeddingViewer::transfer_segments()
+{
+    const auto embedding = _database.embedding();
+    if( !embedding || !embedding->has_projection() )
+    {
+        return;
+    }
+
+    auto dialog = QDialog { this };
+    dialog.setWindowTitle( "Transfer Segments..." );
+    auto neighbours = new QSpinBox {};
+    neighbours->setRange( 1, 200 );
+    neighbours->setValue( 15 );
+    neighbours->setToolTip( "Each projected pixel gets the most common segment of this many nearest training pixels" );
+    auto apply_to = new QComboBox {};
+    apply_to->addItem( "Unassigned Projected Pixels", 0 );
+    apply_to->addItem( "All Projected Pixels", 1 );
+    apply_to->addItem( "None (Fractions Only)", 2 );
+    auto button = new QPushButton { "Transfer" };
+    auto form = new QFormLayout { &dialog };
+    form->addRow( "Neighbours", neighbours );
+    form->addRow( "Apply to", apply_to );
+    form->addRow( new QLabel { "Unassigned training pixels count as a segment of their own.\nPixels of hidden samples are not changed." } );
+    form->addRow( button );
+    QObject::connect( button, &QPushButton::clicked, &dialog, &QDialog::accept );
+    if( dialog.exec() != QDialog::Accepted )
+    {
+        return;
+    }
+
+    const auto segmentation = _database.segmentation();
+    const auto sample_layout = _database.sample_layout();
+    const auto& indices = embedding->indices();
+    const auto& layers = embedding->layers();
+
+    auto training_rows = std::vector<uint32_t> {};
+    auto training_labels = std::vector<uint32_t> {};
+    auto query_rows = std::vector<uint32_t> {};
+    for( size_t i = 0; i < indices.size(); ++i )
+    {
+        if( layers[i] == Embedding::eTraining )
+        {
+            training_rows.push_back( indices[i] );
+            training_labels.push_back( segmentation->segment_number( indices[i] ) );
+        }
+        else
+        {
+            query_rows.push_back( indices[i] );
+        }
+    }
+
+    auto interpreter = py::interpreter {};
+    const auto wait_cursor = WaitCursor {};
+    auto report = QString {};
+    auto table = QString { "sample,segment,fraction\n" };
+    try
+    {
+        auto module = embedding_pipeline::module();
+        auto call = prepare_call( this, "Transfer Segments...", *embedding, _database );
+        if( !call )
+        {
+            return;
+        }
+
+        call->arguments["k"] = neighbours->value();
+        const auto result = module.attr( "transfer_labels" )( call->model, call->inputs, vector_memoryview( training_rows ), vector_memoryview( training_labels ),
+            vector_memoryview( query_rows ), **call->arguments );
+        const auto labels = result["labels"].cast<py::array_t<int64_t, py::array::c_style | py::array::forcecast>>();
+        const auto agreement = result["agreement"].cast<py::array_t<float, py::array::c_style | py::array::forcecast>>();
+
+        // Fractions per sample and segment
+        const auto segment_name = [&segmentation] ( int64_t label )
+        {
+            if( label <= 0 || label >= segmentation->segment_count() )
+            {
+                return QString { "Unassigned" };
+            }
+            return segmentation->segment( static_cast<uint32_t>( label ) )->identifier();
+        };
+        const auto fractions = result["fractions"].cast<py::dict>();
+        for( const auto [sample_key, sample_fractions] : fractions )
+        {
+            const auto sample = QString::fromStdString( sample_key.cast<std::string>() );
+            report += sample + ":\n";
+            for( const auto [label_key, fraction_value] : sample_fractions.cast<py::dict>() )
+            {
+                const auto label = label_key.cast<int64_t>();
+                const auto value = fraction_value.cast<double>();
+                report += QString { "    %1: %2 %\n" }.arg( segment_name( label ) ).arg( value * 100.0, 0, 'f', 1 );
+                table += QString { "%1,%2,%3\n" }.arg( sample, segment_name( label ) ).arg( value, 0, 'g', 6 );
+            }
+        }
+
+        // Segments of the projected pixels (visible samples only)
+        const auto mode = apply_to->currentData().toInt();
+        if( mode != 2 )
+        {
+            const auto visible_elements = SampleLayout::visible_elements( sample_layout.get(), segmentation->element_count() );
+            auto editor = segmentation->editor();
+            for( size_t i = 0; i < query_rows.size(); ++i )
+            {
+                const auto label = labels.at( static_cast<py::ssize_t>( i ) );
+                const auto element_index = query_rows[i];
+                if( label >= 0 && label < segmentation->segment_count() && visible_elements.contains( element_index ) && ( mode == 1 || segmentation->segment_number( element_index ) == 0 ) )
+                {
+                    editor.update_value( element_index, static_cast<uint32_t>( label ) );
+                }
+            }
+        }
+
+        // How sure each transfer was, as a feature
+        auto values = Array<double> { segmentation->element_count(), std::numeric_limits<double>::quiet_NaN() };
+        for( size_t i = 0; i < query_rows.size(); ++i )
+        {
+            values[query_rows[i]] = agreement.at( static_cast<py::ssize_t>( i ) );
+        }
+        _database.features()->append( QSharedPointer<ValuesFeature>::create( std::move( values ), "Segment Transfer Agreement" ) );
+    }
+    catch( const py::error_already_set& error )
+    {
+        Console::error( std::format( "Python error during segment transfer: {}", error.what() ) );
+        QMessageBox::critical( this, "Transfer Segments...", "The segments could not be transferred.\n\n" + embedding_pipeline::error_message( error ) );
+        return;
+    }
+
+    Console::info( ( "Segment transfer:\n" + report ).toStdString() );
+    auto message = QMessageBox { QMessageBox::Information, "Transfer Segments...", "Fraction of projected pixels per segment of their nearest training pixels:\n\n" + report, QMessageBox::Ok, this };
+    message.setDetailedText( table );
+    message.exec();
+}
+
+void EmbeddingViewer::create_ood_feature()
+{
+    const auto embedding = _database.embedding();
+    if( !embedding || !embedding->has_projection() )
+    {
+        return;
+    }
+
+    const auto segmentation = _database.segmentation();
+    const auto sample_layout = _database.sample_layout();
+    const auto& indices = embedding->indices();
+    const auto& layers = embedding->layers();
+    auto training_rows = std::vector<uint32_t> {};
+    for( size_t i = 0; i < indices.size(); ++i )
+    {
+        if( layers[i] == Embedding::eTraining )
+        {
+            training_rows.push_back( indices[i] );
+        }
+    }
+
+    auto interpreter = py::interpreter {};
+    const auto wait_cursor = WaitCursor {};
+    auto report = QString {};
+    try
+    {
+        auto module = embedding_pipeline::module();
+        const auto call = prepare_call( this, "Out-of-Distribution Score", *embedding, _database );
+        if( !call )
+        {
+            return;
+        }
+
+        const auto result = module.attr( "ood_scores" )( call->model, call->inputs, vector_memoryview( indices ), vector_memoryview( training_rows ), **call->arguments );
+        const auto scores = result["scores"].cast<py::array_t<float, py::array::c_style | py::array::forcecast>>();
+        const auto threshold = result["threshold"].cast<double>();
+
+        auto values = Array<double> { segmentation->element_count(), std::numeric_limits<double>::quiet_NaN() };
+        for( size_t i = 0; i < indices.size(); ++i )
+        {
+            values[indices[i]] = scores.at( static_cast<py::ssize_t>( i ) );
+        }
+
+        // Share of each sample's training and projected pixels above the threshold
+        auto counts = std::map<std::pair<QString, uint8_t>, std::pair<uint64_t, uint64_t>> {};
+        for( size_t i = 0; i < indices.size(); ++i )
+        {
+            const auto score = scores.at( static_cast<py::ssize_t>( i ) );
+            if( std::isnan( score ) )
+            {
+                continue;
+            }
+            auto sample = QString { "All" };
+            if( sample_layout && indices[i] < sample_layout->element_count() )
+            {
+                if( const auto sample_index = sample_layout->sample_index( indices[i] ); sample_index >= 0 )
+                {
+                    sample = sample_layout->sample( static_cast<uint32_t>( sample_index ) ).name;
+                }
+            }
+            auto& count = counts[{ sample, layers[i] }];
+            ++count.first;
+            count.second += score > threshold ? 1 : 0;
+        }
+        report = QString { "Threshold (99th percentile of the training pixels): %1\n\n" }.arg( threshold, 0, 'f', 2 );
+        for( const auto& [key, count] : counts )
+        {
+            const auto layer = key.second == Embedding::eProjected ? QString { "projected" } : QString { "training" };
+            report += QString { "%1 (%2): %3 % above\n" }.arg( key.first, layer ).arg( 100.0 * static_cast<double>( count.second ) / static_cast<double>( std::max<uint64_t>( count.first, 1 ) ), 0, 'f', 1 );
+        }
+
+        _database.features()->append( QSharedPointer<ValuesFeature>::create( std::move( values ), "Out-of-Distribution Score" ) );
+    }
+    catch( const py::error_already_set& error )
+    {
+        Console::error( std::format( "Python error during out-of-distribution scores: {}", error.what() ) );
+        QMessageBox::critical( this, "Out-of-Distribution Score", "The scores could not be computed.\n\n" + embedding_pipeline::error_message( error ) );
+        return;
+    }
+
+    Console::info( report.toStdString() );
+    QMessageBox::information( this, "Out-of-Distribution Score",
+        "Added the feature \"Out-of-Distribution Score\": about 1 means like the training pixels, much more means unlike any of them.\n\n" + report );
 }
 
 // ----- EmbeddingViewer::SearchTree ----- //

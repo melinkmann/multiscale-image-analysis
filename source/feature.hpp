@@ -84,6 +84,24 @@ private:
     std::vector<uint32_t> _element_indices;
 };
 
+// ----- ValuesFeature ----- //
+
+// Values computed elsewhere, one per element (NaN where there is none), for example the
+// out-of-distribution score of a projected embedding
+class ValuesFeature : public Feature
+{
+    Q_OBJECT
+public:
+    ValuesFeature( Array<double> values, const QString& identifier );
+
+    uint32_t element_count() const noexcept override;
+
+private:
+    Array<double> compute_values() const override;
+
+    Array<double> _source;
+};
+
 // ----- DatasetChannelsFeature ----- //
 
 class DatasetChannelsFeature : public Feature
