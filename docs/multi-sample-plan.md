@@ -207,6 +207,18 @@ Not done in Phase 2:
 
 Done when: the known intensity shift in the test samples is visible in all three plots, and the exported numbers match a NumPy calculation.
 
+**Result:** written, not yet compiled or run with Qt. The NumPy check of the exports exists and is tested (`prototypes/mia_multisample/check_exports.py`, `tests/test_check_exports.py`).
+
+- `element_grouping.hpp/.cpp`: `ElementGrouping` splits the pixels of the visible samples into groups: by segment (as before; unassigned pixels left out), by sample (all of its pixels), or by segment and sample. Empty groups are left out. One grouping is shared by all technique tabs of a project, and the choice is remembered. It also provides the "Group By" menu and the legend all three viewers use.
+- With segment and sample, colour shows one and line style (solid, dashed, dotted, …) the other; "Colour by Sample, Line Style by Segment" swaps them.
+- Spectrum viewer: one line per group, legend; export and segment similarity per group. `SegmentStatistics::combined` merges the per-segment-and-sample statistics, so no extra pass over the data.
+- Histogram: counts per group with the bin edges shared by all groups; "Outlines Instead of Stacked Bars"; "Percent of Each Group" (each group's bins add up to 100 %, drawn as outlines). The grey bars of all pixels count visible samples only.
+- Boxplot: one box per group; the first box covers all pixels of the visible samples (before, it covered the whole dataset).
+- CSV exports write exactly what the plot shows, one row per group, with the group's colour; histograms say whether the numbers are counts or percent.
+- Spectrum similarity (Euclidean, cosine) uses only the channels both spectra have; with all channels present the result is unchanged.
+
+Not done in Phase 3: a separate colour or line style choice per plot (the grouping is shared); legends cannot be moved; the per-sample colour range in the image viewer (section 4.4) is still shared.
+
 ### Phase 4: projection
 
 1. Embedding creator stores the full pipeline from Phase 0 in the `.mia` file under a new file version, including the techniques used and their weights. Older files still load but can't be used for projection.

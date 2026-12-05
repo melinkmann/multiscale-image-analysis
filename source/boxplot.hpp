@@ -4,12 +4,14 @@
 #include <qobject.h>
 #include <qsharedpointer.h>
 
+class ElementGrouping;
 class Feature;
 class SampleLayout;
-class Segmentation;
 
 // ----- GroupedBoxplot ----- //
 
+// Box statistics of a feature per group of an ElementGrouping (segments, samples, or segments per
+// sample), and of all pixels of the visible samples.
 class GroupedBoxplot : public QObject
 {
     Q_OBJECT
@@ -23,32 +25,41 @@ public:
         double lower_quartile = 0.0;
         double upper_quartile = 0.0;
         double median = 0.0;
+        uint64_t count = 0;     // pixels with a value
     };
 
     GroupedBoxplot();
 
-    QSharedPointer<const Segmentation> segmentation() const;
-    void update_segmentation( QSharedPointer<const Segmentation> segmentation );
+    QSharedPointer<const ElementGrouping> grouping() const;
+    void update_grouping( QSharedPointer<const ElementGrouping> grouping );
 
     QSharedPointer<const Feature> feature() const;
     void update_feature( QSharedPointer<const Feature> feature );
 
-    const Array<Statistics>& statistics() const;
-
-    // Projects with several samples: only elements of visible samples count
+    // Projects with several samples: the box of all pixels only counts visible samples
     void update_sample_layout( QSharedPointer<const SampleLayout> sample_layout );
 
+    // Per group (ElementGrouping::groups())
+    const Array<Statistics>& statistics() const;
+    // All pixels of the visible samples
+    const Statistics& overall() const;
+
 signals:
-    void segmentation_changed( QSharedPointer<const Segmentation> segmentation );
+    void grouping_changed( QSharedPointer<const ElementGrouping> grouping );
     void feature_changed( QSharedPointer<const Feature> feature );
     void statistics_changed();
 
 private:
-    Array<Statistics> compute_statistics() const;
+    struct Result
+    {
+        Statistics overall;
+        Array<Statistics> groups;
+    };
+    Result compute_statistics() const;
 
-    QWeakPointer<const Segmentation> _segmentation;
+    QSharedPointer<const ElementGrouping> _grouping;
     QWeakPointer<const Feature> _feature;
     QSharedPointer<const SampleLayout> _sample_layout;
 
-    Computed<Array<Statistics>> _statistics;
+    Computed<Result> _statistics;
 };

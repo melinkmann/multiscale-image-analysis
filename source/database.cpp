@@ -24,6 +24,7 @@ Database::Database( QSharedPointer<Dataset> dataset, QSharedPointer<Segmentation
     _features = QSharedPointer<Storage<Feature>>::create();
     _colormaps = QSharedPointer<Storage<Colormap>>::create();
     _colormap_embedding = QSharedPointer<ColormapEmbedding>::create( _dataset->element_count() );
+    _grouping = QSharedPointer<ElementGrouping>::create( _segmentation );
 
     _active_segment = _segmentation->segment( 1 );
 
@@ -123,7 +124,20 @@ void Database::update_sample_layout( QSharedPointer<SampleLayout> sample_layout 
     {
         _sample_layout = sample_layout;
         _dataset->update_sample_layout( sample_layout );   // segment statistics of the visible samples
+        _grouping->update_sample_layout( sample_layout );
         emit sample_layout_changed( _sample_layout );
+    }
+}
+
+QSharedPointer<ElementGrouping> Database::grouping() const noexcept
+{
+    return _grouping;
+}
+void Database::update_grouping( QSharedPointer<ElementGrouping> grouping )
+{
+    if( grouping )
+    {
+        _grouping = std::move( grouping );
     }
 }
 

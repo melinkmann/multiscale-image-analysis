@@ -134,6 +134,36 @@ uint64_t SegmentStatistics::element_count( uint32_t segment_number, uint32_t sam
     return sample_index < _sample_count && group < _element_counts.size() ? _element_counts[group] : 0;
 }
 
+Dataset::Statistics SegmentStatistics::combined( int32_t segment_number, int32_t sample_index ) const
+{
+    this->ensure();
+    const auto segment_count = _statistics.group_count() / _sample_count;
+
+    auto groups = std::vector<uint32_t> {};
+    for( uint32_t segment = 0; segment < segment_count; ++segment )
+    {
+        if( segment_number >= 0 && segment != static_cast<uint32_t>( segment_number ) )
+        {
+            continue;
+        }
+        for( uint32_t sample = 0; sample < _sample_count; ++sample )
+        {
+            // Without a layout, everything is sample 0, whichever sample was asked for
+            const auto wanted = sample_index < 0
+                ? ( !_uses_layout || _sample_layout->sample( sample ).visible )
+                : ( !_uses_layout || sample == static_cast<uint32_t>( sample_index ) );
+            if( wanted )
+            {
+                groups.push_back( segment * _sample_count + sample );
+            }
+        }
+    }
+
+    auto channels = std::vector<GroupedStatistics::Channel>( _statistics.channel_count() );
+    _statistics.combine( groups.data(), groups.size(), channels.data() );
+    return this->to_statistics( channels.data() );
+}
+
 void SegmentStatistics::invalidate()
 {
     _valid = false;

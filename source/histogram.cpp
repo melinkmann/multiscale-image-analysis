@@ -1,8 +1,8 @@
 #include "histogram.hpp"
 
+#include "element_grouping.hpp"
 #include "feature.hpp"
 #include "sample_layout.hpp"
-#include "segmentation.hpp"
 
 // ----- Histogram ----- //
 
@@ -153,30 +153,29 @@ StackedHistogram::StackedHistogram( uint32_t bincount ) : QObject {}, _bincount 
     QObject::connect( this, &StackedHistogram::bincount_changed, &_edges, &ComputedObject::invalidate );
     QObject::connect( this, &StackedHistogram::bincount_changed, &_counts, &ComputedObject::invalidate );
 
-    QObject::connect( this, &StackedHistogram::segmentation_changed, &_counts, &ComputedObject::invalidate );
+    QObject::connect( this, &StackedHistogram::grouping_changed, &_counts, &ComputedObject::invalidate );
 
     QObject::connect( &_edges, &ComputedObject::changed, this, &StackedHistogram::edges_changed );
     QObject::connect( &_counts, &ComputedObject::changed, this, &StackedHistogram::counts_changed );
 }
 
-QSharedPointer<const Segmentation> StackedHistogram::segmentation() const
+QSharedPointer<const ElementGrouping> StackedHistogram::grouping() const
 {
-    return _segmentation.lock();
+    return _grouping;
 }
-void StackedHistogram::update_segmentation( QSharedPointer<const Segmentation> segmentation )
+void StackedHistogram::update_grouping( QSharedPointer<const ElementGrouping> grouping )
 {
-    if( _segmentation != segmentation )
+    if( _grouping != grouping )
     {
-        if( auto segmentation = _segmentation.lock() )
+        if( _grouping )
         {
-            QObject::disconnect( segmentation.get(), nullptr, this, nullptr );
+            QObject::disconnect( _grouping.get(), nullptr, this, nullptr );
         }
-        if( _segmentation = segmentation )
+        if( _grouping = grouping )
         {
-            QObject::connect( segmentation.get(), &Segmentation::segment_numbers_changed, &_counts, &ComputedObject::invalidate );
-            QObject::connect( segmentation.get(), &Segmentation::segment_count_changed, &_counts, &ComputedObject::invalidate );
+            QObject::connect( _grouping.get(), &ElementGrouping::groups_changed, this, [this] { _counts.invalidate(); } );
         }
-        emit segmentation_changed( segmentation );
+        emit grouping_changed( grouping );
     }
 }
 
@@ -226,22 +225,6 @@ const Array<Array<uint32_t>>& StackedHistogram::counts() const
     return *_counts;
 }
 
-void StackedHistogram::update_sample_layout( QSharedPointer<const SampleLayout> sample_layout )
-{
-    if( _sample_layout != sample_layout )
-    {
-        if( _sample_layout )
-        {
-            QObject::disconnect( _sample_layout.get(), nullptr, this, nullptr );
-        }
-        if( _sample_layout = sample_layout )
-        {
-            QObject::connect( _sample_layout.get(), &SampleLayout::visibility_changed, this, [this] { _counts.invalidate(); } );
-            QObject::connect( _sample_layout.get(), &SampleLayout::layout_changed, this, [this] { _counts.invalidate(); } );
-        }
-        _counts.invalidate();
-    }
-}
 
 Array<double> StackedHistogram::compute_edges() const
 {
@@ -277,9 +260,11 @@ Array<Array<uint32_t>> StackedHistogram::compute_counts() const
     Console::info( "StackedHistogram::compute_counts" );
     auto counts = Array<Array<uint32_t>> {};
 
-    if( const auto segmentation = _segmentation.lock() )
+    if( _grouping )
     {
-        counts = Array<Array<uint32_t>> { segmentation->segment_count(), Array<uint32_t> { _bincount, 0 } };
+        const auto& groups = _grouping->groups();
+        const auto& element_groups = _grouping->element_groups();
+        counts = Array<Array<uint32_t>> { groups.size(), Array<uint32_t> { _bincount, 0 } };
 
         if( const auto feature = _feature.lock() )
         {
@@ -288,17 +273,17 @@ Array<Array<uint32_t>> StackedHistogram::compute_counts() const
 
             const auto minimum = edges[0];
             const auto binsize = edges[1] - edges[0];
-            const auto visible_elements = SampleLayout::visible_elements( _sample_layout.get(), feature->element_count() );
+            const auto element_count = std::min<size_t>( feature->element_count(), element_groups.size() );
 
-            for( uint32_t element_index = 0; element_index < feature->element_count(); ++element_index )
+            for( uint32_t element_index = 0; element_index < element_count; ++element_index )
             {
-                const auto segment_number = segmentation->segment_number( element_index );
+                const auto group = element_groups[element_index];
                 const auto value = values[element_index];
-                if( std::isnan( value ) || !visible_elements.contains( element_index ) )
+                if( group < 0 || std::isnan( value ) )
                 {
                     continue;
                 }
-                ++counts[segment_number][std::clamp( static_cast<uint32_t>( std::max( 0.0, ( value - minimum ) / binsize ) ), 0u, _bincount - 1 )];
+                ++counts[static_cast<size_t>( group )][std::clamp( static_cast<uint32_t>( std::max( 0.0, ( value - minimum ) / binsize ) ), 0u, _bincount - 1 )];
             }
         }
     }

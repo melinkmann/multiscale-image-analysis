@@ -12,6 +12,7 @@ Nothing here is used by MIA yet.
 | `mia_multisample/assemble.py` | Import flow: channel alignment, resampling and writing into the combined tables. | Phase 1 |
 | `mia_multisample/pipeline.py` | Embedding pipeline with separate `fit` and `transform`, batched, storing everything needed to place new pixels. Reproduces MIA's current PCA results. | Phase 4 |
 | `mia_multisample/projection.py` | Label transfer and out-of-distribution score. | Phase 4 |
+| `mia_multisample/check_exports.py` | Checks MIA's spectrum, histogram and boxplot CSV exports (grouped by sample) against NumPy, from a saved project's stores. | Phase 3 |
 | `mia_multisample/testdata.py` | Synthetic samples A, B, C with LA-ICP-MS and XRF, known segments, differing channel names, a known intensity shift and known XRF transforms. | Phase 0 |
 | `benchmarks/storage_benchmark.py` | Times pixel versus channel layout on a full-size sample. | 4.1 |
 

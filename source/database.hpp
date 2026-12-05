@@ -4,6 +4,7 @@
 #include "dataset.hpp"
 #include "embedding.hpp"
 #include "feature.hpp"
+#include "element_grouping.hpp"
 #include "sample_layout.hpp"
 #include "segmentation.hpp"
 
@@ -42,6 +43,11 @@ public:
     QSharedPointer<SampleLayout> sample_layout() const noexcept;
     void update_sample_layout( QSharedPointer<SampleLayout> sample_layout );
 
+    // How the spectrum, histogram and boxplot viewers group pixels. A project shares one
+    // grouping between all its techniques.
+    QSharedPointer<ElementGrouping> grouping() const noexcept;
+    void update_grouping( QSharedPointer<ElementGrouping> grouping );
+
 signals:
     void request_additional_dataset_import() const;
     void embedding_changed( QSharedPointer<Embedding> embedding ) const;
@@ -64,4 +70,5 @@ private:
     std::optional<uint32_t> _highlighted_channel_index;
 
     QSharedPointer<SampleLayout> _sample_layout;
+    QSharedPointer<ElementGrouping> _grouping;
 };

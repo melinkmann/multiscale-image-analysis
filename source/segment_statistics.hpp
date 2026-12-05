@@ -35,6 +35,10 @@ public:
     Dataset::Statistics statistics( uint32_t segment_number, uint32_t sample_index ) const;
     uint64_t element_count( uint32_t segment_number, uint32_t sample_index ) const;
 
+    // A segment (-1: every segment, unassigned pixels included) in a sample (-1: every visible
+    // sample), as ElementGrouping::Group describes its groups
+    Dataset::Statistics combined( int32_t segment_number, int32_t sample_index ) const;
+
 signals:
     void changed() const;
 

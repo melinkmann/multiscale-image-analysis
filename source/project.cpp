@@ -860,9 +860,13 @@ QSharedPointer<TensorDataset<float>> Project::make_dataset( const Technique& tec
 void Project::create_databases()
 {
     _databases.clear();
+
+    // One grouping for all techniques: "group by sample" in one tab applies to every tab
+    const auto grouping = QSharedPointer<ElementGrouping>::create( _segmentation, _sample_layout );
     for( const auto& technique : _techniques )
     {
         auto database = std::make_unique<Database>( technique.dataset, _segmentation );
+        database->update_grouping( grouping );
         database->update_sample_layout( _sample_layout );
         _databases.push_back( std::move( database ) );
     }

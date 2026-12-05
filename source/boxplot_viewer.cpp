@@ -18,9 +18,9 @@ BoxplotViewer::BoxplotViewer( Database& database ) : _database { database }
 {
     this->setMouseTracking( true );
 
-    _boxplot.update_segmentation( _database.segmentation() );
-
-    // Several samples: hidden samples do not count
+    // One box per group (segments, samples or both) of the visible samples, and one for all of
+    // their pixels
+    _boxplot.update_grouping( _database.grouping() );
     _boxplot.update_sample_layout( _database.sample_layout() );
     QObject::connect( &_database, &Database::sample_layout_changed, this, [this] ( QSharedPointer<SampleLayout> sample_layout )
     {
@@ -30,17 +30,15 @@ BoxplotViewer::BoxplotViewer( Database& database ) : _database { database }
 
     const auto update_xaxis = [this]
     {
-        const auto segmentation = _database.segmentation();
-        const auto segment_count = segmentation->segment_count();
-        this->update_xaxis_bounds( { 0.0, static_cast<double>( segment_count ) } );
-        this->update_xaxis_domain( { 0.0, static_cast<double>( segment_count ) } );
+        const auto box_count = _database.grouping()->groups().size() + 1;
+        this->update_xaxis_bounds( { 0.0, static_cast<double>( box_count ) } );
+        this->update_xaxis_domain( { 0.0, static_cast<double>( box_count ) } );
         this->update_xaxis_visible( false );
     };
     update_xaxis();
 
     const auto segmentation = _database.segmentation();
-    QObject::connect( segmentation.get(), &Segmentation::segment_count_changed, this, update_xaxis );
-    QObject::connect( segmentation.get(), &Segmentation::segment_identifier_changed, this, update_xaxis );
+    QObject::connect( _database.grouping().get(), &ElementGrouping::groups_changed, this, update_xaxis );
     QObject::connect( segmentation.get(), &Segmentation::segment_color_changed, this, qOverload<>( &QWidget::update ) );
     QObject::connect( &_database, &Database::highlighted_element_index_changed, this, qOverload<>( &QWidget::update ) );
 }
@@ -79,9 +77,10 @@ void BoxplotViewer::paintEvent( QPaintEvent* event )
     const auto segmentation = _database.segmentation();
 
     auto hovered_statistics = std::optional<GroupedBoxplot::Statistics> {};
+    auto hovered_label = QString {};
 
     const auto render_boxplot = [&](
-        double position, const QColor& color,
+        double position, const QColor& color, Qt::PenStyle style, const QString& label,
         double minimum, double maximum,
         double average, double standard_deviation,
         double lower_quartile, double upper_quartile, double median )
@@ -103,6 +102,7 @@ void BoxplotViewer::paintEvent( QPaintEvent* event )
                 .upper_quartile = upper_quartile,
                 .median = median
             };
+            hovered_label = label;
         }
 
         const auto yminimum = this->world_to_screen_y( minimum );
@@ -115,9 +115,10 @@ void BoxplotViewer::paintEvent( QPaintEvent* event )
         auto brush_color = color;
         brush_color.setAlpha( 50 );
 
-        painter.setPen( QPen { color, thickness } );
+        painter.setPen( QPen { QBrush { color }, thickness, style } );
         painter.setBrush( brush_color );
         painter.drawRect( QRectF { QPointF { xleft, yupper_quartile }, QPointF { xright, ylower_quartile } } );
+        painter.setPen( QPen { color, thickness } );
         painter.drawLine( QPointF { xleft, yminimum }, QPointF { xright, yminimum } );
         painter.drawLine( QPointF { xleft, ymaximum }, QPointF { xright, ymaximum } );
         painter.drawLine( QPointF { xscreen, ylower_quartile }, QPointF { xscreen, yminimum } );
@@ -145,34 +146,37 @@ void BoxplotViewer::paintEvent( QPaintEvent* event )
         }
     };
 
-    if( const auto feature = _feature.lock() )
+    const auto render_statistics = [&] ( double position, const QColor& color, Qt::PenStyle style, const QString& label, const GroupedBoxplot::Statistics& statistics )
     {
-        const auto& extremes = feature->extremes();
-        const auto& moments = feature->moments();
-        const auto& quantiles = feature->quantiles();
-
+        if( statistics.count == 0 )
+        {
+            return;     // no values in this group (for example a channel its sample lacks)
+        }
         render_boxplot(
-            0.5, config::palette[600],
-            extremes.minimum, extremes.maximum,
-            moments.average, moments.standard_deviation,
-            quantiles.lower_quartile, quantiles.upper_quartile, quantiles.median
+            position, color, style, label,
+            statistics.minimum, statistics.maximum,
+            statistics.average, statistics.standard_deviation,
+            statistics.lower_quartile, statistics.upper_quartile, statistics.median
         );
+    };
+
+    const auto grouping = _database.grouping();
+    const auto& groups = grouping->groups();
+    if( _feature.lock() )
+    {
+        render_statistics( 0.5, config::palette[600], Qt::SolidLine, "All pixels", _boxplot.overall() );
+
+        const auto& group_statistics = _boxplot.statistics();
+        for( size_t group = 0; group < groups.size() && group < group_statistics.size(); ++group )
+        {
+            render_statistics( group + 1.5, groups[group].color, groups[group].style, groups[group].label, group_statistics[group] );
+        }
     }
 
-    const auto& segmentation_statistics = _boxplot.statistics();
-    for( uint32_t segment_number = 1; segment_number < segmentation_statistics.size(); ++segment_number )
+    // Legend when the boxes are not simply the segments
+    if( grouping->effective_mode() != ElementGrouping::Mode::eSegment )
     {
-        const auto segment = segmentation->segment( segment_number );
-        if( segment->element_count() > 0 )
-        {
-            const auto& statistics = segmentation_statistics[segment_number];
-            render_boxplot(
-                segment_number + 0.5, segment->color().qcolor(),
-                statistics.minimum, statistics.maximum,
-                statistics.average, statistics.standard_deviation,
-                statistics.lower_quartile, statistics.upper_quartile, statistics.median
-            );
-        }
+        grouping->draw_legend( painter, content_rectangle, false );
     }
 
     if( const auto element_index = _database.highlighted_element_index(); element_index.has_value() )
@@ -195,7 +199,8 @@ void BoxplotViewer::paintEvent( QPaintEvent* event )
         const auto precision = utility::stepsize_to_precision( range ) + 3;
 
         auto labels_string = QString {
-            "average:"
+            "group:"
+            "\naverage:"
             "\nstdev:"
             "\nmaximum:"
             "\nupper:"
@@ -204,6 +209,7 @@ void BoxplotViewer::paintEvent( QPaintEvent* event )
             "\nminimum:"
         };
         auto values_string = QString {
+            hovered_label + '\n' +
             QString::number( hovered_statistics->average, 'f', precision ) +
             '\n' + QString::number( hovered_statistics->standard_deviation, 'f', precision ) +
             '\n' + QString::number( hovered_statistics->maximum, 'f', precision ) +
@@ -284,6 +290,7 @@ void BoxplotViewer::mousePressEvent( QMouseEvent* event )
         }
 
         context_menu.addAction( "Feature Manager", [this] { FeatureManager::execute( _database ); } );
+        _database.grouping()->populate_menu( context_menu );
         context_menu.addAction( "Export", [this] { this->export_boxplots(); } );
         this->populate_context_menu( context_menu );
 
@@ -343,46 +350,28 @@ void BoxplotViewer::export_boxplots() const
             return;
         }
 
+        // The boxes shown: all pixels of the visible samples, then each group. count: pixels with a value
         auto stream = QTextStream { &file };
-        stream << "identifier,count,minimum,maximum,average,standard_deviation,lower_quartile,upper_quartile,median\n";
+        stream << "identifier,color,count,minimum,maximum,average,standard_deviation,lower_quartile,upper_quartile,median\n";
 
-        const auto write_boxplot = [&stream]( const QString& identifier, uint32_t element_count,
-            double minimum, double maximum,
-            double average, double standard_deviation,
-            double lower_quartile, double upper_quartile, double median )
+        const auto write_boxplot = [&stream] ( const QString& identifier, const QColor& color, const GroupedBoxplot::Statistics& statistics )
         {
-            stream << identifier << "," << element_count
-                << ',' << minimum << ',' << maximum
-                << ',' << average << ',' << standard_deviation
-                << ',' << lower_quartile << ',' << upper_quartile << ',' << median << '\n';
+            stream << identifier << "," << color.name() << "," << statistics.count
+                << ',' << statistics.minimum << ',' << statistics.maximum
+                << ',' << statistics.average << ',' << statistics.standard_deviation
+                << ',' << statistics.lower_quartile << ',' << statistics.upper_quartile << ',' << statistics.median << '\n';
         };
 
-        if( auto feature = _feature.lock() )
+        if( _feature.lock() )
         {
-            const auto& extremes = feature->extremes();
-            const auto& moments = feature->moments();
-            const auto& quantiles = feature->quantiles();
+            write_boxplot( "Dataset", QColor { 0, 0, 0 }, _boxplot.overall() );
 
-            write_boxplot(
-                "Dataset", feature->element_count(),
-                extremes.minimum, extremes.maximum,
-                moments.average, moments.standard_deviation,
-                quantiles.lower_quartile, quantiles.upper_quartile, quantiles.median
-            );
-        }
-
-        const auto segmentation = _database.segmentation();
-        const auto& segmentation_statistics = _boxplot.statistics();
-        for( uint32_t segment_number = 1; segment_number < segmentation->segment_count(); ++segment_number )
-        {
-            const auto segment = segmentation->segment( segment_number );
-            const auto& statistics = segmentation_statistics[segment_number];
-            write_boxplot(
-                segment->identifier(), segment->element_count(),
-                statistics.minimum, statistics.maximum,
-                statistics.average, statistics.standard_deviation,
-                statistics.lower_quartile, statistics.upper_quartile, statistics.median
-            );
+            const auto& groups = _database.grouping()->groups();
+            const auto& group_statistics = _boxplot.statistics();
+            for( size_t group = 0; group < groups.size() && group < group_statistics.size(); ++group )
+            {
+                write_boxplot( groups[group].label, groups[group].color, group_statistics[group] );
+            }
         }
     }
 }

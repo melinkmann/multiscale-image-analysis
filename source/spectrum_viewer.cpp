@@ -5,6 +5,7 @@
 #include "feature.hpp"
 #include "segmentation.hpp"
 #include "segment_selector.hpp"
+#include "segment_statistics.hpp"
 #include "utility.hpp"
 
 #include <qactiongroup.h>
@@ -114,6 +115,7 @@ SpectrumViewer::SpectrumViewer( Database& database ) : _database { database }
         this->update();
     } );
     QObject::connect( dataset.get(), &Dataset::segmentation_statistics_changed, this, qOverload<>( &QWidget::update ) );
+    QObject::connect( _database.grouping().get(), &ElementGrouping::groups_changed, this, qOverload<>( &QWidget::update ) );
 
     const auto features = _database.features();
     QObject::connect( features.get(), &CollectionObject::object_appended, this, [this] ( QSharedPointer<QObject> object )
@@ -160,6 +162,7 @@ void SpectrumViewer::render( QPainter& painter )
         QPolygonF polyline;
         QColor color;
         std::optional<uint32_t> imported_spectrum_index;
+        Qt::PenStyle style = Qt::SolidLine;
     };
     auto spectra = std::vector<Spectrum> {};
 
@@ -179,20 +182,18 @@ void SpectrumViewer::render( QPainter& painter )
         spectra.push_back( Spectrum { polyline, QColor { config::palette[900] } } );
     }
 
-    const auto& segmentation_statistics = dataset->segmentation_statistics( segmentation );
-    for( uint32_t segment_number = 1; segment_number < segmentation->segment_count(); ++segment_number )
+    // One line per group: segment (visible samples only), sample, or segment in a sample
+    const auto grouping = _database.grouping();
+    const auto& segment_statistics = dataset->segment_statistics( segmentation );
+    for( const auto& group : grouping->groups() )
     {
-        const auto& segment = segmentation->segment( segment_number );
-        if( segment->element_count() > 0 )
+        const auto statistics = segment_statistics.combined( group.segment_number, group.sample_index );
+        for( uint32_t channel_index = 0; channel_index < dataset->channel_count(); ++channel_index )
         {
-            const auto& statistics = segmentation_statistics[segment_number];
-            for( uint32_t channel_index = 0; channel_index < dataset->channel_count(); ++channel_index )
-            {
-                const auto yscreen = this->world_to_screen_y( drawable( ( statistics.*statistics_accessor )[channel_index] ) );
-                polyline[channel_index].setY( yscreen );
-            }
-            spectra.push_back( Spectrum { polyline, segment->color().qcolor() } );
+            const auto yscreen = this->world_to_screen_y( drawable( ( statistics.*statistics_accessor )[channel_index] ) );
+            polyline[channel_index].setY( yscreen );
         }
+        spectra.push_back( Spectrum { polyline, group.color, std::nullopt, group.style } );
     }
 
     for( uint32_t spectrum_index = 0; spectrum_index < _imported_spectra.size(); ++spectrum_index )
@@ -285,7 +286,7 @@ void SpectrumViewer::render( QPainter& painter )
     {
         for( const auto& spectrum : spectra )
         {
-            painter.setPen( QPen { QBrush { spectrum.color }, 2.0 } );
+            painter.setPen( QPen { QBrush { spectrum.color }, 2.0, spectrum.style } );
             draw_polyline( painter, spectrum.polyline );
         }
     }
@@ -333,6 +334,12 @@ void SpectrumViewer::render( QPainter& painter )
             painter.setPen( Qt::black );
             painter.drawText( rectangle, Qt::AlignCenter, string );
         }
+    }
+
+    // Legend when the lines are not simply the segments
+    if( grouping->effective_mode() != ElementGrouping::Mode::eSegment )
+    {
+        grouping->draw_legend( painter, content_rectangle, true );
     }
 
     // Render hovered value
@@ -540,6 +547,8 @@ void SpectrumViewer::mousePressEvent( QMouseEvent* event )
             render_global_spectrum_action->setChecked( _render_global_spectrum );
             QObject::connect( render_global_spectrum_action, &QAction::triggered, this, [this] { _render_global_spectrum = !_render_global_spectrum; } );
         }
+
+        _database.grouping()->populate_menu( menu );
 
         auto spectra_menu = menu.addMenu( "Spectra" );
         spectra_menu->addAction( "Export", [this] { this->export_spectra(); } );
@@ -824,11 +833,11 @@ void SpectrumViewer::export_spectra() const
         const auto& statistics = dataset->statistics();
         write_statistics( "Dataset", QColor { 0, 0, 0 }, dataset->element_count(), statistics );
 
-        const auto& segmentation_statistics = dataset->segmentation_statistics( _database.segmentation() );
-        for( uint32_t segment_number = 1; segment_number < _database.segmentation()->segment_count(); ++segment_number )
+        // The groups shown (segments of the visible samples, samples, or segments per sample)
+        const auto& segment_statistics = dataset->segment_statistics( _database.segmentation() );
+        for( const auto& group : _database.grouping()->groups() )
         {
-            const auto& segment = _database.segmentation()->segment( segment_number );
-            write_statistics( segment->identifier(), segment->color().qcolor(), segment->element_count(), segmentation_statistics[segment_number] );
+            write_statistics( group.label, group.color, static_cast<uint32_t>( group.element_count ), segment_statistics.combined( group.segment_number, group.sample_index ) );
         }
     }
 }
@@ -1054,47 +1063,61 @@ void SpectrumViewer::compute_similarity_dataset( const std::vector<ImportedSpect
                     {
                         const auto element_index = indices[i];
 
+                        // Over the channels both have (a sample may lack some); NaN if none
                         auto euclidean_distance = 0.0;
+                        auto present_channels = uint32_t { 0 };
                         for( uint32_t channel_index = 0; channel_index < channel_count; ++channel_index )
                         {
                             const auto element_intensity = static_cast<double>( intensities.value( { element_index, channel_index } ) );
                             const auto reference_intensity = reference_spectrum.values[channel_index];
+                            if( std::isnan( element_intensity ) || std::isnan( reference_intensity ) )
+                            {
+                                continue;
+                            }
 
                             const auto difference = element_intensity - reference_intensity;
                             euclidean_distance += difference * difference;
+                            ++present_channels;
                         }
                         euclidean_distance = std::sqrt( euclidean_distance );
 
-                        const auto similarity = 1.0 / ( 1.0 + euclidean_distance );
+                        const auto similarity = present_channels > 0 ? 1.0 / ( 1.0 + euclidean_distance ) : std::numeric_limits<double>::quiet_NaN();
                         similarities.update_value( { element_index, spectrum_index }, similarity );
                     } );
                 }
                 else if( metric_combobox->currentText() == "Cosine" )
                 {
-                    auto reference_magnitude = 0.0;
-                    for( uint32_t channel_index = 0; channel_index < channel_count; ++channel_index )
-                    {
-                        const auto reference_intensity = reference_spectrum.values[channel_index];
-                        reference_magnitude += reference_intensity * reference_intensity;
-                    }
-                    reference_magnitude = std::sqrt( reference_magnitude );
-
                     utility::iterate_parallel( indices.size(), [&] ( size_t i )
                     {
                         const auto element_index = indices[i];
 
+                        // Over the channels both have (a sample may lack some); NaN if none.
+                        // With every channel present this is the plain cosine similarity.
                         auto element_magnitude = 0.0;
+                        auto reference_magnitude = 0.0;
                         auto cosine_similarity = 0.0;
+                        auto present_channels = uint32_t { 0 };
                         for( uint32_t channel_index = 0; channel_index < channel_count; ++channel_index )
                         {
                             const auto element_intensity    = static_cast<double>( intensities.value( { element_index, channel_index } ) );
                             const auto reference_intensity  = reference_spectrum.values[channel_index];
+                            if( std::isnan( element_intensity ) || std::isnan( reference_intensity ) )
+                            {
+                                continue;
+                            }
                             element_magnitude += element_intensity * element_intensity;
+                            reference_magnitude += reference_intensity * reference_intensity;
                             cosine_similarity += element_intensity * reference_intensity;
+                            ++present_channels;
                         }
                         element_magnitude = std::sqrt( element_magnitude );
+                        reference_magnitude = std::sqrt( reference_magnitude );
 
-                        if( element_magnitude == 0.0 || reference_magnitude == 0.0 )
+                        if( present_channels == 0 )
+                        {
+                            cosine_similarity = std::numeric_limits<double>::quiet_NaN();
+                        }
+                        else if( element_magnitude == 0.0 || reference_magnitude == 0.0 )
                         {
                             cosine_similarity = 0.0;
                         }
@@ -1205,8 +1228,6 @@ void SpectrumViewer::compute_similarity_segments( const std::vector<ImportedSpec
 
         const auto dataset                  = _database.dataset();
         const auto segmentation             = _database.segmentation();
-        const auto segmentation_statistics  = dataset->segmentation_statistics( segmentation );
-
         const auto write_statistics = [&] ( const QString& identifier, const QColor& color, uint32_t element_count, const Dataset::Statistics& statistics )
         {
             if( element_count == 0 ) return;
@@ -1232,6 +1253,10 @@ void SpectrumViewer::compute_similarity_segments( const std::vector<ImportedSpec
                     {
                         const auto element_intensity    = statistics.channel_averages[channel_index];
                         const auto reference_intensity  = reference_spectrum.values[channel_index];
+                        if( std::isnan( element_intensity ) || std::isnan( reference_intensity ) )
+                        {
+                            continue;   // channel missing in the segment's samples
+                        }
 
                         const auto difference   = element_intensity - reference_intensity;
                         euclidean_distance      += difference * difference;
@@ -1248,6 +1273,10 @@ void SpectrumViewer::compute_similarity_segments( const std::vector<ImportedSpec
                     {
                         const auto element_intensity    = statistics.channel_averages[channel_index];
                         const auto reference_intensity  = reference_spectrum.values[channel_index];
+                        if( std::isnan( element_intensity ) || std::isnan( reference_intensity ) )
+                        {
+                            continue;   // channel missing in the segment's samples
+                        }
                         element_magnitude               += element_intensity * element_intensity;
                         reference_magnitude             += reference_intensity * reference_intensity;
                         cosine_similarity               += element_intensity * reference_intensity;
@@ -1271,15 +1300,12 @@ void SpectrumViewer::compute_similarity_segments( const std::vector<ImportedSpec
         };
 
         write_statistics( "Dataset", QColor { 0, 0, 0 }, dataset->element_count(), dataset->statistics() );
-        for( uint32_t segment_number = 1; segment_number < segmentation->segment_count(); ++segment_number )
+
+        // The groups the plots show (segments, samples, or segments per sample)
+        const auto& segment_statistics = dataset->segment_statistics( segmentation );
+        for( const auto& group : _database.grouping()->groups() )
         {
-            const auto segment = segmentation->segment( segment_number );
-            write_statistics(
-                segment->identifier(),
-                segment->color().qcolor(),
-                segment->element_count(),
-                segmentation_statistics[segment_number]
-            );
+            write_statistics( group.label, group.color, static_cast<uint32_t>( group.element_count ), segment_statistics.combined( group.segment_number, group.sample_index ) );
         }
 
         dialog.accept();

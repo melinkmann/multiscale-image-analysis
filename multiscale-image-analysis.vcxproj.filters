@@ -171,6 +171,9 @@
     <ClCompile Include="source\segment_statistics.cpp">
       <Filter>Source Files\database</Filter>
     </ClCompile>
+    <ClCompile Include="source\element_grouping.cpp">
+      <Filter>Source Files\database</Filter>
+    </ClCompile>
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="source\configuration.hpp">
@@ -308,6 +311,9 @@
       <Filter>Header Files\database</Filter>
     </QtMoc>
     <QtMoc Include="source\segment_statistics.hpp">
+      <Filter>Header Files\database</Filter>
+    </QtMoc>
+    <QtMoc Include="source\element_grouping.hpp">
       <Filter>Header Files\database</Filter>
     </QtMoc>
   </ItemGroup>

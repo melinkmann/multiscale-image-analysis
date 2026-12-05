@@ -24,9 +24,17 @@ public:
 private:
 	void export_histograms() const;
 
+	// Counts, or percent of the group's total
+	double bin_value( uint32_t count, uint64_t total ) const;
+	void update_yaxis();
+	void update_display( bool outlines, bool percent );
+
 	Database& _database;
 	Histogram _histogram { 20 };
-	StackedHistogram _segmentation_histogram { 20 };
+	StackedHistogram _segmentation_histogram { 20 };    // per group of the database's grouping
+
+	bool _outlines = false;     // one outline per group instead of stacked bars
+	bool _percent = false;      // percent of each group's pixels (implies outlines)
 
 	QPointF _cursor_position;
 };

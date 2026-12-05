@@ -79,3 +79,34 @@ cd tests
 cl /nologo /std:c++20 /EHsc /O2 /I..\source grouped_statistics_test.cpp
 .\grouped_statistics_test.exe
 ```
+
+## Phase 3: overlays
+
+With samples A, B, C and a few segments drawn in each. Sample C was generated with a known
+intensity factor (see `ground_truth.json`).
+
+- [ ] Right-click the spectrum viewer > Group By > Sample: one line per visible sample in its
+      colour, and a legend. C's line is shifted by the known factor. The histogram and boxplot
+      (same tab and the other technique's tab) switch to samples as well.
+- [ ] Group By > Sample x Segment: lines coloured by segment, dashed or dotted by sample. Group By >
+      "Colour by Sample, Line Style by Segment" swaps them. Hide a sample: its lines disappear.
+- [ ] Histogram: "Outlines Instead of Stacked Bars" draws one outline per group; "Percent of Each
+      Group" scales each group to 100 %, so A and C can be compared despite different sizes.
+      Hovering shows every group's value in the bin.
+- [ ] Boxplot: one box per group; hovering shows the group's name. The first box covers all visible
+      pixels.
+- [ ] Group By > Segment: the plots look as they did before Phase 3.
+- [ ] A single-sample project: Group By is greyed out and the plots are by segment.
+- [ ] Restart MIA: the grouping and the histogram display options are remembered.
+- [ ] Exports match NumPy. With Group By > Sample and every sample visible, export spectra
+      (Spectra > Export), and with a single-channel feature (for example 56Fe) the histogram and the
+      boxplot, then:
+
+```powershell
+cd prototypes
+py -m mia_multisample.check_exports <project folder> --technique LA-ICP-MS --spectra <spectra.csv>
+py -m mia_multisample.check_exports <project folder> --technique LA-ICP-MS --channel 56Fe --histogram <histogram.csv> --boxplot <boxplot.csv>
+```
+
+      Every line says "ok". (Quartiles are not compared: MIA and NumPy define them slightly
+      differently.)

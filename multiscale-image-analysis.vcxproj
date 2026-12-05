@@ -145,6 +145,7 @@
     <ClCompile Include="source\sample_layout.cpp" />
     <ClCompile Include="source\settings.cpp" />
     <ClCompile Include="source\segment_statistics.cpp" />
+    <ClCompile Include="source\element_grouping.cpp" />
   </ItemGroup>
   <ItemGroup>
     <QtMoc Include="source\feature.hpp" />
@@ -194,6 +195,7 @@
     <QtMoc Include="source\project_window.hpp" />
     <QtMoc Include="source\sample_layout.hpp" />
     <QtMoc Include="source\segment_statistics.hpp" />
+    <QtMoc Include="source\element_grouping.hpp" />
   </ItemGroup>
   <ItemGroup>
     <QtRcc Include="resources\resources.qrc" />

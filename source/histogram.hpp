@@ -4,9 +4,9 @@
 #include <qobject.h>
 #include <qsharedpointer.h>
 
+class ElementGrouping;
 class Feature;
 class SampleLayout;
-class Segmentation;
 
 // ----- Histogram ----- //
 
@@ -48,14 +48,16 @@ private:
 
 // ----- StackedHistogram ----- //
 
+// Counts per group of an ElementGrouping: per segment as before, or per sample, or per segment
+// and sample. The grouping decides which pixels take part (visible samples only).
 class StackedHistogram : public QObject
 {
     Q_OBJECT
 public:
     StackedHistogram( uint32_t bincount );
 
-    QSharedPointer<const Segmentation> segmentation() const;
-    void update_segmentation( QSharedPointer<const Segmentation> segmentation );
+    QSharedPointer<const ElementGrouping> grouping() const;
+    void update_grouping( QSharedPointer<const ElementGrouping> grouping );
 
     QSharedPointer<const Feature> feature() const;
     void update_feature( QSharedPointer<const Feature> feature );
@@ -64,13 +66,11 @@ public:
     void update_bincount( uint32_t bincount );
 
     const Array<double>& edges() const;
+    // Per group (ElementGrouping::groups()), per bin
     const Array<Array<uint32_t>>& counts() const;
 
-    // Projects with several samples: only elements of visible samples are counted
-    void update_sample_layout( QSharedPointer<const SampleLayout> sample_layout );
-
 signals:
-    void segmentation_changed( QSharedPointer<const Segmentation> segmentation );
+    void grouping_changed( QSharedPointer<const ElementGrouping> grouping );
     void feature_changed( QSharedPointer<const Feature> feature );
     void bincount_changed( uint32_t bincount );
     void edges_changed();
@@ -80,9 +80,8 @@ private:
     Array<double> compute_edges() const;
     Array<Array<uint32_t>> compute_counts() const;
 
-    QWeakPointer<const Segmentation> _segmentation;
+    QSharedPointer<const ElementGrouping> _grouping;
     QWeakPointer<const Feature> _feature;
-    QSharedPointer<const SampleLayout> _sample_layout;
     uint32_t _bincount;
 
     Computed<Array<double>> _edges;
