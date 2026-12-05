@@ -6,6 +6,8 @@ MIA (Multiscale Image Analysis) is a visualization software for spectral imaging
 ![Application Teaser Image](resources/application-teaser.png)
 
 ## Build instructions
+Step by step for Visual Studio 2026, with a script that fetches all dependencies: [docs/building-with-visual-studio.md](docs/building-with-visual-studio.md).
+
 - Install [Qt](https://www.qt.io/) version 6.9.1 and [Qt Visual Studio Tools](https://marketplace.visualstudio.com/items?itemName=TheQtCompany.QtVisualStudioTools2022) 
 - Install [Python 3.13.5](https://www.python.org/downloads/release/python-3135/) and copy `Python313/include/` and `Python313/libs/` to `external/Python313/`
 - Download [pybind11 v3.0.0](https://github.com/pybind/pybind11/releases/tag/v3.0.0) and copy `pybind11-3.0.0/include/pybind11/` to `external/` 

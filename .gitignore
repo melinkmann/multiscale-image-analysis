@@ -4,6 +4,7 @@ build/python/*
 datasets
 external/*
 intermediate
+CppProperties.json
 
 *.qtvscr
 
