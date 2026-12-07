@@ -77,8 +77,12 @@ some errors. That's expected. To send them to Claude:
 
 Menu **Debug > Start Without Debugging** (Ctrl+F5).
 
-On the very first start MIA says it needs to install Python packages. That takes a few minutes
-and needs the internet. Afterwards it asks you to restart: close it and press Ctrl+F5 again.
+The setup script has already installed MIA's Python packages, and each build copies Qt's files
+next to the program, so `build\multiscale-image-analysis.exe` can also be started by
+double-clicking it.
+
+If MIA nevertheless says on its first start that it needs to install Python packages (for example
+because `build\python` was deleted), click OK, wait a few minutes, and start it again when it asks.
 
 ## Troubleshooting
 
@@ -88,7 +92,7 @@ and needs the internet. Afterwards it asks you to restart: close it and press Ct
 | `There's no Qt version assigned` / `no default Qt version` | Step 4: add Qt 6.9.1 and make it the default. |
 | `MSB8020: The build tools for v145 cannot be found` | Step 1: the C++ workload is missing. |
 | `Cannot open include file: 'pybind11/embed.h'` (or `json.hpp`, `spdlog`, `Python.h`) | Run the script in step 2 again and check that it ends with "All set". |
-| `Qt6Core.dll was not found` when starting the .exe outside Visual Studio | Start it from Visual Studio (Ctrl+F5), or copy the Qt files next to it once: `C:\Qt\6.9.1\msvc2022_64\bin\windeployqt.exe build\multiscale-image-analysis.exe` |
+| `Qt6Core.dll was not found`, or "Einsprungpunkt nicht gefunden" / "entry point not found" for a Qt function | Build again: each build copies Qt 6.9.1's files next to the .exe. Without them, Windows may pick up another program's older Qt from the PATH (MiKTeX ships one). |
 | PowerShell says running scripts is disabled | Use the exact command in step 2; `-ExecutionPolicy Bypass` allows only this one run. |
 
 ## Switching branches

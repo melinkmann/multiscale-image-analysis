@@ -7,7 +7,7 @@ Sets up everything MIA needs before it can be built in Visual Studio
   - external\spdlog      spdlog 1.15.3 (logging)
   - external\json.hpp    nlohmann/json 3.12.0
   - external\renderdoc_app.h
-  - build\python         the Python 3.13.5 that MIA ships with (embeddable package, get-pip.py)
+  - build\python         the Python 3.13.5 that MIA ships with, with its packages installed
   - C:\Qt\6.9.1\msvc2022_64   Qt 6.9.1, installed with aqtinstall (no Qt account needed)
 
 Run it from the repository folder in PowerShell:
@@ -166,6 +166,20 @@ if (-not (Test-Path $GetPip)) {
     Copy-Item -Path (Get-Download "https://bootstrap.pypa.io/get-pip.py" "get-pip.py") -Destination $GetPip
 }
 Write-Done "python313._pth, DLLs and get-pip.py in place"
+
+Write-Step "MIA's Python packages -> build\python\Lib\site-packages"
+if (Test-Path (Join-Path $EmbeddedPython "Lib\site-packages\umap")) {
+    Write-Done
+}
+else {
+    $EmbeddedPythonExe = Join-Path $EmbeddedPython "python.exe"
+    if (-not (Test-Path (Join-Path $EmbeddedPython "Lib\site-packages\pip"))) {
+        Invoke-Program { & $EmbeddedPythonExe $GetPip --no-warn-script-location } "Installing pip into the embedded Python failed (see above)."
+    }
+    Write-Host "   installing the packages in build\python\requirements.txt (a few minutes)"
+    Invoke-Program { & $EmbeddedPythonExe -m pip install --no-warn-script-location --requirement (Join-Path $EmbeddedPython "requirements.txt") } "Installing MIA's Python packages failed (see above)."
+    Write-Done "done"
+}
 
 # ----- Qt ----- #
 
