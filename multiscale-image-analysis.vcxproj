@@ -38,14 +38,10 @@
   <PropertyGroup Label="QtSettings" Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">
     <QtModules>core;widgets;openglwidgets</QtModules>
     <!-- Copy the Qt DLLs and plugins next to the .exe after each build (windeployqt) -->
-    <QtDeploy>true</QtDeploy>
-    <QtDeployNoTranslations>true</QtDeployNoTranslations>
   </PropertyGroup>
   <PropertyGroup Label="QtSettings" Condition="'$(Configuration)|$(Platform)'=='Release|x64'">
     <QtModules>core;widgets;openglwidgets</QtModules>
     <!-- Copy the Qt DLLs and plugins next to the .exe after each build (windeployqt) -->
-    <QtDeploy>true</QtDeploy>
-    <QtDeployNoTranslations>true</QtDeployNoTranslations>
   </PropertyGroup>
   <Target Name="QtMsBuildNotFound" BeforeTargets="CustomBuild;ClCompile" Condition="!Exists('$(QtMsBuild)\qt.targets') OR !Exists('$(QtMsBuild)\Qt.props')">
     <Message Importance="High" Text="QtMsBuild: could not locate qt.targets, qt.props; project may not build correctly." />
@@ -212,4 +208,16 @@
   <Import Project="$(QtMsBuild)\qt.targets" Condition="Exists('$(QtMsBuild)\qt.targets')" />
   <ImportGroup Label="ExtensionTargets">
   </ImportGroup>
+  <!-- Copies Qt's DLLs next to the program after each link (Qt VS Tools' own QtDeploy is off:
+       its windeployqt run crashes now and then inside the build). Retries up to three times and
+       only warns if all fail, since the Qt files from an earlier run are still there. -->
+  <Target Name="MiaDeployQt" AfterTargets="Build" Inputs="$(TargetPath)" Outputs="$(IntDir)windeployqt.stamp"
+          Condition="Exists('$(QtToolsPath)\windeployqt.exe')">
+    <PropertyGroup>
+      <MiaDeployCommand>"$(QtToolsPath)\windeployqt.exe" --no-translations --dir "$(OutDir)." "$(TargetPath)" &gt; "$(IntDir)windeployqt.log" 2&gt;&amp;1 &amp;&amp; type nul &gt; "$(IntDir)windeployqt.stamp" &amp;&amp; exit /b 0</MiaDeployCommand>
+    </PropertyGroup>
+    <Message Importance="high" Text="Copying Qt files next to $(TargetFileName)" />
+    <Exec Command="$(MiaDeployCommand)&#xD;&#xA;$(MiaDeployCommand)&#xD;&#xA;$(MiaDeployCommand)&#xD;&#xA;exit /b 1"
+          EnvironmentVariables="VCINSTALLDIR=$(VCInstallDir)" ContinueOnError="WarnAndContinue" />
+  </Target>
 </Project>
