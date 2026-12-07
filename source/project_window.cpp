@@ -383,13 +383,19 @@ bool ProjectWindow::new_project_from_dataset( QSharedPointer<Dataset> dataset, c
             return false;
         }
     }
+    // Before a particle list becomes a block: its gap filling must not treat particles as neighbours
+    MissingValuesDialog::execute( dataset );
+
+    auto particles = 0u;
     if( !dataset->spatial_metadata() )
     {
-        QMessageBox::critical( this, "New Project", "The dataset has no image dimensions. Projects need image data." );
-        return false;
+        particles = dataset->element_count();
+        if( !( dataset = Project::particle_block( *dataset ) ) )
+        {
+            QMessageBox::critical( this, "New Project", "The dataset has no image dimensions and could not be read as a particle list." );
+            return false;
+        }
     }
-
-    MissingValuesDialog::execute( dataset );
 
     auto sample_name = path.empty() ? dataset->identifier() : to_qstring( path.stem() );
     auto technique = guess_technique( path, {} );
@@ -404,6 +410,7 @@ bool ProjectWindow::new_project_from_dataset( QSharedPointer<Dataset> dataset, c
     data.alignment = project->align_channels( technique, *dataset );
     data.measurement.technique = technique;
     data.measurement.source_path = to_qstring( path );
+    data.particles = particles;
 
     {
         auto busy = BusyScope { *this, "Creating project..." };
@@ -603,14 +610,9 @@ void ProjectWindow::add_sample()
     }
 
     auto path = std::filesystem::path {};
-    const auto dataset = DatasetImporter::execute_dialog( &path );
+    auto dataset = DatasetImporter::execute_dialog( &path );
     if( !dataset )
     {
-        return;
-    }
-    if( !dataset->spatial_metadata() )
-    {
-        QMessageBox::critical( this, "Add Sample", "The dataset has no image dimensions." );
         return;
     }
 
@@ -622,7 +624,19 @@ void ProjectWindow::add_sample()
         return;
     }
 
+    // Before a particle list becomes a block: its gap filling must not treat particles as neighbours
     MissingValuesDialog::execute( dataset );
+
+    auto particles = 0u;
+    if( !dataset->spatial_metadata() )
+    {
+        particles = dataset->element_count();
+        if( !( dataset = Project::particle_block( *dataset ) ) )
+        {
+            QMessageBox::critical( this, "Add Sample", "The dataset has no image dimensions and could not be read as a particle list." );
+            return;
+        }
+    }
 
     const auto technique_index = _project->technique_index( technique );
     const auto existing = technique_index ? _project->technique( *technique_index ).channels : std::vector<channel_alignment::ProjectChannel> {};
@@ -637,6 +651,7 @@ void ProjectWindow::add_sample()
     data.alignment = *alignment;
     data.measurement.technique = technique;
     data.measurement.source_path = to_qstring( path );
+    data.particles = particles;
 
     auto busy = BusyScope { *this, "Adding sample..." };
     if( !_project->add_sample( sample_name, std::move( data ) ) )
@@ -670,15 +685,29 @@ void ProjectWindow::add_measurement( int sample_index )
     const auto sample = _project->sample_layout()->sample( static_cast<uint32_t>( sample_index ) );
 
     auto path = std::filesystem::path {};
-    const auto dataset = DatasetImporter::execute_dialog( &path );
+    auto dataset = DatasetImporter::execute_dialog( &path );
     if( !dataset )
     {
         return;
     }
-    const auto spatial_metadata = dataset->spatial_metadata();
-    if( !spatial_metadata )
+    if( sample.particles > 0 )
     {
-        QMessageBox::critical( this, "Add Technique", "The dataset has no image dimensions." );
+        // Another technique of a particle sample must list the same particles in the same order
+        if( dataset->spatial_metadata() )
+        {
+            QMessageBox::critical( this, "Add Technique", QString { "%1 is a particle list. Its other techniques must be particle lists too (a table without x/y columns), one row per particle." }.arg( sample.name ) );
+            return;
+        }
+        if( dataset->element_count() != sample.particles )
+        {
+            QMessageBox::critical( this, "Add Technique", QString { "%1 has %2 particles, but the new data has %3 rows. Another technique of a particle sample must list the same particles in the same order." }
+                .arg( sample.name ).arg( sample.particles ).arg( dataset->element_count() ) );
+            return;
+        }
+    }
+    else if( !dataset->spatial_metadata() )
+    {
+        QMessageBox::critical( this, "Add Technique", QString { "The dataset has no image dimensions, but %1 is an image sample." }.arg( sample.name ) );
         return;
     }
 
@@ -711,11 +740,21 @@ void ProjectWindow::add_measurement( int sample_index )
 
     MissingValuesDialog::execute( dataset );
 
-    // Spatial alignment onto the sample's pixel grid
+    // Spatial alignment onto the sample's pixel grid; particles map one to one, never aligned
     auto transform = QTransform {};
     auto resampling = Project::Resampling::eBilinear;
     auto align = true;
-    if( spatial_metadata->width == sample.width && spatial_metadata->height == sample.height )
+    if( sample.particles > 0 )
+    {
+        if( !( dataset = Project::particle_block( *dataset, vec2<uint32_t> { sample.width, sample.height } ) ) )
+        {
+            QMessageBox::critical( this, "Add Technique", "The particle list could not be read." );
+            return;
+        }
+        align = false;
+    }
+    const auto spatial_metadata = dataset->spatial_metadata();
+    if( align && spatial_metadata->width == sample.width && spatial_metadata->height == sample.height )
     {
         align = QMessageBox::question( this, "Add Technique",
             "The new data has the same number of pixels as the sample. Align it anyway (for example if it is shifted or rotated)?",
@@ -977,7 +1016,8 @@ void ProjectWindow::refresh_samples()
             pixmap.fill( sample.color.qcolor() );
 
             auto item = new QListWidgetItem { QIcon { pixmap }, sample.name };
-            item->setToolTip( QString { "%1 x %2 pixels\n%3" }.arg( sample.width ).arg( sample.height ).arg( techniques.join( ", " ) ) );
+            item->setToolTip( ( sample.particles > 0 ? QString { "%1 particles" }.arg( sample.particles ) : QString { "%1 x %2 pixels" }.arg( sample.width ).arg( sample.height ) )
+                + "\n" + techniques.join( ", " ) );
             item->setFlags( item->flags() | Qt::ItemIsUserCheckable );
             item->setCheckState( sample.visible ? Qt::Checked : Qt::Unchecked );
             _sample_list->addItem( item );

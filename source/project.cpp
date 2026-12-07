@@ -10,8 +10,11 @@
 #include <qfile.h>
 #include <qsavefile.h>
 
+#include <algorithm>
 #include <array>
+#include <cmath>
 #include <format>
+#include <limits>
 #include <numeric>
 #include <set>
 
@@ -335,6 +338,7 @@ bool Project::add_sample( const QString& name, NewMeasurement data )
     sample.color = color_from_name( sample_colors[change.samples.size() % sample_colors.size()] );
     sample.width = spatial_metadata->width;
     sample.height = spatial_metadata->height;
+    sample.particles = data.particles;
     change.samples.push_back( sample );
     change.canvas = SampleLayout::arrange( change.samples, _columns );
 
@@ -720,6 +724,50 @@ bool Project::apply( Change change )
     return true;
 }
 
+QSharedPointer<Dataset> Project::particle_block( const Dataset& particles, std::optional<vec2<uint32_t>> size )
+{
+    const auto count = particles.element_count();
+    const auto channel_count = particles.channel_count();
+    auto block = size.value_or( vec2<uint32_t> { 0, 0 } );
+    if( !size )
+    {
+        block.x = std::max<uint32_t>( 1, static_cast<uint32_t>( std::ceil( std::sqrt( static_cast<double>( count ) ) ) ) );
+        block.y = std::max<uint32_t>( 1, ( count + block.x - 1 ) / block.x );
+    }
+    const auto element_count = static_cast<uint64_t>( block.x ) * block.y;
+    if( count == 0 || channel_count == 0 || element_count < count || element_count > std::numeric_limits<uint32_t>::max() )
+    {
+        return nullptr;
+    }
+
+    auto positions = Array<double> { channel_count, 0.0 };
+    auto identifiers = Array<QString> { channel_count, QString {} };
+    for( uint32_t channel_index = 0; channel_index < channel_count; ++channel_index )
+    {
+        positions[channel_index] = particles.channel_position( channel_index );
+        identifiers[channel_index] = particles.channel_identifier( channel_index );
+    }
+
+    auto intensities = Matrix<float>::allocate( { static_cast<size_t>( element_count ), static_cast<size_t>( channel_count ) } );
+    auto* target = intensities.data();
+    std::fill_n( target, static_cast<size_t>( element_count ) * channel_count, std::numeric_limits<float>::quiet_NaN() );
+    particles.visit( [&] ( const auto& typed )
+    {
+        const auto* source = typed.intensities().data();
+        for( size_t i = 0; i < static_cast<size_t>( count ) * channel_count; ++i )
+        {
+            target[i] = static_cast<float>( source[i] );
+        }
+    } );
+
+    auto dataset = QSharedPointer<TensorDataset<float>>::create( std::move( intensities ), std::move( positions ) );
+    dataset->update_spatial_metadata( std::make_unique<Dataset::SpatialMetadata>( block.x, block.y ) );
+    dataset->update_channel_identifiers( std::move( identifiers ) );
+    dataset->update_identifier( particles.identifier() );
+    Console::info( std::format( "Particle list: {} particles laid out as a {} x {} block", count, block.x, block.y ) );
+    return dataset;
+}
+
 void Project::write_measurement( Matrix<float>& store, uint32_t canvas_width, const SampleLayout::Sample& sample, const Dataset& source, const Measurement& measurement )
 {
     const auto column_count = store.dimensions()[1];
@@ -1091,6 +1139,7 @@ bool Project::save( const std::filesystem::path& directory )
             { "name", sample.name.toStdString() },
             { "color", sample.color.qcolor().name().toStdString() },
             { "visible", sample.visible },
+            { "particles", sample.particles },
             { "x", sample.x },
             { "y", sample.y },
             { "width", sample.width },
@@ -1172,6 +1221,7 @@ std::unique_ptr<Project> Project::open( const std::filesystem::path& filepath, Q
             sample.name = QString::fromStdString( json_sample.value( "name", std::string { "Sample" } ) );
             sample.color = color_from_name( QString::fromStdString( json_sample.value( "color", std::string { "#1f77b4" } ) ) );
             sample.visible = json_sample.value( "visible", true );
+            sample.particles = json_sample.value( "particles", 0u );
             sample.x = json_sample.at( "x" ).get<uint32_t>();
             sample.y = json_sample.at( "y" ).get<uint32_t>();
             sample.width = json_sample.at( "width" ).get<uint32_t>();

@@ -5,6 +5,7 @@
 
 #include <filesystem>
 #include <map>
+#include <optional>
 
 #include <qobject.h>
 #include <qsharedpointer.h>
@@ -60,7 +61,13 @@ public:
         QSharedPointer<Dataset> source;
         Measurement measurement;
         channel_alignment::Alignment alignment;  // matched against the technique's channels
+        uint32_t particles = 0;                  // add_sample: the source is a particle block of this many particles
     };
+
+    // A particle list (a dataset without image dimensions, one element per particle) as a block of
+    // `size` elements, filled row by row: particle i becomes element i, the elements after the last
+    // particle are NaN. Without `size` the block is about square. nullptr if it does not fit.
+    static QSharedPointer<Dataset> particle_block( const Dataset& particles, std::optional<vec2<uint32_t>> size = std::nullopt );
 
     static constexpr auto project_filename = "project.miaproj";
     static constexpr auto segmentation_filename = "segmentation.mia";

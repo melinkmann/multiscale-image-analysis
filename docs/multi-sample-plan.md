@@ -108,6 +108,21 @@ Channels are matched separately for each technique: LA-ICP-MS channels across sa
 - Reference pixels outside the technique's image become missing (NaN). The current dialog fills them with 0 or repeats the edge pixel, which would look like measured data.
 - Optional later: suggest an initial alignment automatically from a channel visible in both techniques, for the user to confirm.
 
+### 4.3a Particle lists (data without an image)
+
+A table without x/y columns (one row per particle, for example single-particle ICP-MS) becomes a
+sample too, so it can be overlaid with other samples and projected like an image sample:
+
+- The particles are laid out row by row as an about square block (particle *i* is element *i*); the
+  elements after the last particle are missing (NaN). The block's positions have no spatial
+  meaning, so the image view of a particle sample is only a way to select and colour particles.
+- The sample stores its particle count (`"particles"` in the project file; absent for images).
+- Gap filling runs before the list becomes a block, so the image-only "Local Median" stays
+  unavailable for particle data.
+- Another technique of a particle sample must be a particle list with the same number of rows, in
+  the same particle order. It is mapped one to one; the spatial alignment dialog is not shown.
+  An image technique cannot be added to a particle sample, nor a particle list to an image sample.
+
 ### 4.4 Views with several samples and techniques
 
 - **Technique selector:** the spectrum viewer shows one technique's channels at a time (their x-axes differ, for example m/z versus keV), with a switch between techniques. Features, such as a channel image, can come from any technique and are labelled with it.
@@ -266,6 +281,10 @@ Not done in Phase 5: the other dialogs (sample arrangement, dataset alignment, i
 - Python logic (channel matching, pipeline, projection) gets pytest tests in Phase 0.
 - C++ changes are tested by hand in the app with the test samples, using a short checklist per phase. The repository has no automated C++ tests.
 - Speed is checked on the full-size test sample at the end of Phases 1 and 2.
+- Particle lists (4.3a), by hand: a new project from a table without x/y columns; a second
+  particle sample; a second technique with the same row count (accepted, no alignment dialog) and
+  with a different row count or an image (refused); "Local Median" unavailable in gap filling;
+  save, reopen, and the sample tooltip shows the particle count.
 - Building needs Visual Studio 2026 and Qt 6.9.1, or a GitHub Actions workflow.
 
 ## 7. Order and branches
