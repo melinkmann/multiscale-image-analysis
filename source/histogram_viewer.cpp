@@ -305,7 +305,7 @@ void HistogramViewer::paintEvent( QPaintEvent* event )
             append( "Group:", QString::number( 100.0 * percentage_bin, 'f', 1 ) + " % of bin" );
         }
     }
-    else if( content_rectangle.contains( _cursor_position ) )
+    else if( QRectF { content_rectangle }.contains( _cursor_position ) )
     {
         // Outlines: every group's value in the bin under the cursor
         for( uint32_t bin = 0; bin < this->bincount(); ++bin )

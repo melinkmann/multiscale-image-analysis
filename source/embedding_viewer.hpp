@@ -1,6 +1,7 @@
 #pragma once
 #include "database.hpp"
 #include "embedding.hpp"
+#include "renderdoc_app.h"
 #include "utility.hpp"
 
 #include <qoffscreensurface.h>
@@ -16,7 +17,6 @@
 class QMenu;
 class QPainter;
 
-struct RENDERDOC_API_1_6_0;
 
 // ----- EmbeddingRenderer ----- //
 
